@@ -89,14 +89,14 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     float4 normalRough = gNormal[guidePix];
     float3 dbg;
     if (pc.debugView == 10u) {
-        // Hand sky visibility. R = visibility among geometric-hemisphere samples, G = fraction of
-        // samples that passed the hemisphere test. Low G means a normal-map/shading-normal problem;
-        // low R with high G means the world really blocks the sky.
+        // Hand sky visibility. R = acceptance-weighted visibility, G = mean geometric-hemisphere
+        // acceptance over hand hits. Low G means a normal-map/shading-normal problem; low R with high G
+        // means the world really blocks the sky.
         float4 hand = gHandDebug[guidePix];
         dbg = float3(hand.x, hand.w, 0.0);
     } else if (pc.debugView == 11u) {
-        // Hand direct visibility. R = shadow-ray visibility, G = a shadow ray actually ran. Black
-        // means the hand faced away from the light, not that it was shadowed.
+        // Hand direct visibility. R = visibility averaged over hits that ran a shadow ray, G = fraction
+        // of hand hits that ran one. Black means no hand hit faced the light, not that it was shadowed.
         float4 hand = gHandDebug[guidePix];
         dbg = float3(hand.y, hand.z, 0.0);
     } else if (pc.debugView == 8u) {

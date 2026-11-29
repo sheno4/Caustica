@@ -528,7 +528,11 @@ public final class RtComposite {
     }
 
     public boolean acceptsViewModel() {
-        return frameCaptured && CausticaConfig.Rt.Composite.FIRST_PERSON_PBR.value() && debugView() == 0;
+        // The hand lighting debug views are about the view model itself, so they keep it captured;
+        // every other debug view inspects one rectangular projection without it.
+        int debug = debugView();
+        return frameCaptured && CausticaConfig.Rt.Composite.FIRST_PERSON_PBR.value()
+                && (debug == 0 || debug == 10 || debug == 11);
     }
 
     public Matrix4f desktopViewModelPose(Matrix4fc rawProjection, Matrix4fc handBob,
@@ -896,7 +900,7 @@ public final class RtComposite {
         private RtImage gHandDebug;
         private long[] views;
 
-        static TraceTargets create(RtContext ctx, int width, int height) {
+        static TraceTargets create(RtContext ctx, int width, int height, boolean handDebug) {
             TraceTargets targets = new TraceTargets();
             try {
                 int rgba16 = VK10.VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -908,8 +912,10 @@ public final class RtComposite {
                 targets.gMotion = ctx.createStorageImage(width, height, rg16, "guide motion");
                 targets.gSpecAlbedo = ctx.createStorageImage(width, height, rgba16, "guide specular albedo");
                 targets.gSpecMotion = ctx.createStorageImage(width, height, rg16, "guide specular motion");
-                targets.gHandDebug = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
-                        "guide hand visibility");
+                // The hand visibility image is only allocated at trace resolution while one of its
+                // debug views is active; otherwise a 1x1 placeholder keeps the descriptor valid.
+                targets.gHandDebug = ctx.createStorageImage(handDebug ? width : 1, handDebug ? height : 1,
+                        VK10.VK_FORMAT_R8G8B8A8_UNORM, handDebug ? "hand visibility debug" : "hand visibility debug (inactive)");
                 targets.views = new long[]{targets.color.view, targets.gNormal.view, targets.gAlbedo.view,
                         targets.gDepth.view, targets.gMotion.view, targets.gSpecAlbedo.view, targets.gSpecMotion.view};
                 return targets;
@@ -941,7 +947,7 @@ public final class RtComposite {
             try {
                 int[] optimal = RtDlssRr.forInset(eye).queryOptimalRenderSize(insetSize, insetSize);
                 targets.inset = TraceTargets.create(ctx, optimal == null ? insetSize : optimal[0],
-                        optimal == null ? insetSize : optimal[1]);
+                        optimal == null ? insetSize : optimal[1], false);
                 int format = VK10.VK_FORMAT_R16G16B16A16_SFLOAT;
                 targets.wideColor = ctx.createStorageImage(wideW, wideH, format, "VR wide reconstruction");
                 targets.insetColor = ctx.createStorageImage(insetSize, insetSize, format, "VR inset reconstruction");
@@ -979,7 +985,12 @@ public final class RtComposite {
 
     private void ensureOutput(RtContext ctx, int width, int height) {
         boolean rrEnabled = RtDlssRr.enabled();
-        // Guide diagnostics visualize one rectangular projection.
+        // The hand visibility debug image is only allocated while one of its views is active; a debug
+        // view toggle therefore recreates the trace targets like a foveation change does.
+        boolean handDebugActive = debugView() == 10 || debugView() == 11;
+        // Guide diagnostics visualize one rectangular projection. The hand visibility views keep the
+        // view model captured (see acceptsViewModel), but they also run without fixed foveation, so
+        // their absolute shadows are not pixel-identical to normal play.
         boolean foveated = capturedView.isEye() && width >= 512 && height >= 512
                 && frameHeadView != null && debugView() == 0;
         float widePercent = CausticaConfig.Rt.Composite.FOVEATION_WIDE_PERCENT.value();
@@ -993,6 +1004,7 @@ public final class RtComposite {
                 && bloomLevels.length > 0 && exposure.ready()
                 && displayW == width && displayH == height
                 && foveated == (foveatedTargets != null)
+                && handDebugActive == (traceTargets.gHandDebug.width > 1)
                 && (!foveated || (foveatedTargets.wideColor.width == wideW
                     && foveatedTargets.wideColor.height == wideH && foveatedTargets.insetColor.width == insetSize))
                 && renderSizeRrEnabled == rrEnabled && renderSizeRrQuality == rrQuality) {
@@ -1031,7 +1043,7 @@ public final class RtComposite {
         // so radiance > 1 and wide-gamut colour survive to the display seam. displayImage stays
         // R8G8B8A8 to match the main target it is copied into
         // (vkCmdCopyImage requires texel-size-compatible formats).
-        traceTargets = TraceTargets.create(ctx, renderW, renderH);
+        traceTargets = TraceTargets.create(ctx, renderW, renderH, handDebugActive);
         displayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM, "RT display image " + width + "x" + height);
         // PQ-encoded ([0,1], ST.2084) HDR display image, written in parallel by display.comp when HDR mode is active.
         hdrDisplayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, "RT HDR display image " + width + "x" + height);

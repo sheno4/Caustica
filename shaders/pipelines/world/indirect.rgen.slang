@@ -468,21 +468,33 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         bool ambientNormalValid = dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8;
         bool ambientFeatureOn = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u;
         bool handDebugOn = (worldPush.flags & HAND_DEBUG) != 0u;
-        // The diagnostic runs whenever either the feature or its debug view needs it; only the feature
-        // path feeds L and the sky-sample suppression, so turning on a debug view never changes shading.
+        // The diagnostic runs whenever either the feature or its debug view needs it. Only the feature
+        // path feeds L and the sky-sample suppression. When the feature is off, the diagnostic uses its
+        // own seed so enabling a debug view cannot change the path's BSDF or Russian-roulette draws.
         float skyVisibility = 0.0;
         float hemisphereAcceptance = 0.0;
-        if (trackedHit && ambientNormalValid && (ambientFeatureOn || handDebugOn)) {
+        if (trackedHit && ambientNormalValid && ambientFeatureOn) {
             uint ambientSamples = max(1u, min(worldPush.viewModelAmbientSamples, 8u));
             float3 ambient = viewModelSkyAmbient(p, biasNormal, n, ambientSamples, seed,
                     skyVisibility, hemisphereAcceptance);
-            if (ambientFeatureOn) {
-                L += throughput * diffAlb * INV_PI * ambient;
-                ambientPending = true;
-            }
+            L += throughput * diffAlb * INV_PI * ambient;
+            ambientPending = true;
+        } else if (trackedHit && ambientNormalValid && handDebugOn) {
+            uint ambientSamples = max(1u, min(worldPush.viewModelAmbientSamples, 8u));
+            uint diagnosticSeed = pix.x * 73856093u ^ pix.y * 19349663u
+                    ^ worldPush.frameIndex * 83492791u ^ sampleIndex * 2654435761u;
+            diagnosticSeed = pcg(diagnosticSeed);
+            viewModelSkyAmbient(p, biasNormal, n, ambientSamples, diagnosticSeed,
+                    skyVisibility, hemisphereAcceptance);
         }
         if (trackedHit && handDebugOn) {
-            handDebugSum += float4(skyVisibility, sunVisibility, sunTestValid, hemisphereAcceptance);
+            // Weighted accumulators: x = sum(sky visibility * acceptance), y = sum(sun visibility over
+            // valid tests), z = number of valid tests, w = sum(acceptance). See the final division in
+            // main() for the normalisation.
+            handDebugSum += float4(skyVisibility * hemisphereAcceptance,
+                    sunVisibility * sunTestValid,
+                    sunTestValid,
+                    hemisphereAcceptance);
             handDebugCount++;
         }
 
@@ -598,12 +610,22 @@ void main() {
         }
         recordIndex = packed.nextRecord;
     }
-    // Hand diagnostics are averaged over every sample and path leaf that reached a hand pixel; the
-    // image is left untouched when the debug views are off.
+    // Hand diagnostics: sky visibility is weighted by the hemisphere acceptance of the hit that produced
+    // it, direct visibility only counts hits where a shadow ray actually ran, and both denominators can
+    // legitimately be zero (e.g. every hand hit faced away from the light).
     if (handDebugOn) {
-        gHandDebug[dispatchIndex] = handDebugCount > 0u
-                ? handDebugSum / float(handDebugCount)
-                : float4(0.0, 0.0, 0.0, 0.0);
+        if (handDebugCount > 0u) {
+            float hits = float(handDebugCount);
+            float acceptanceSum = handDebugSum.w;
+            float validTests = handDebugSum.z;
+            gHandDebug[dispatchIndex] = float4(
+                    acceptanceSum > 0.0 ? handDebugSum.x / acceptanceSum : 0.0,
+                    validTests > 0.0 ? handDebugSum.y / validTests : 0.0,
+                    validTests / hits,
+                    acceptanceSum / hits);
+        } else {
+            gHandDebug[dispatchIndex] = float4(0.0, 0.0, 0.0, 0.0);
+        }
     }
     // Pre-exposure is applied here and nowhere else: the entire path-traced result above is in absolute
     // scene units, and only the fp16 store is normalized.
