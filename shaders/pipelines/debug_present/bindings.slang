@@ -10,5 +10,6 @@ import display_common;
 [[vk::binding(7, 0)]] [format("rgba16f")] public RWTexture2D<float4> sceneImage;
 [[vk::binding(8, 0)]] [format("r32f")] public RWTexture2D<float> exposureImage;
 [[vk::binding(9, 0)]] public StructuredBuffer<ExposureState, Std430DataLayout> exposureState;
-// Tracked-view-model lighting diagnostics: x = sky visibility, y = direct (sun/moon) visibility.
-[[vk::binding(10, 0)]] [format("rgba16f")] public RWTexture2D<float4> gHandDebug;
+// Tracked-view-model lighting diagnostics: x = sky visibility, y = direct light visibility,
+// z = direct shadow ray ran, w = geometric-hemisphere acceptance.
+[[vk::binding(10, 0)]] [format("rgba8")] public RWTexture2D<float4> gHandDebug;

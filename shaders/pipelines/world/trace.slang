@@ -16,6 +16,9 @@ public static const uint VR_AVATAR_PRESENT = 256u;
 // indirect.rgen. Their diffuse GI is enclosed by the owner avatar, so the ambient integrates the sky
 // with the owner excluded and replaces the diffuse path's next sky sample.
 public static const uint VIEW_MODEL_AMBIENT = 512u;
+// Bit 10: the "hand lighting" debug views are active, so the indirect raygen writes gHandDebug and
+// pays the extra diagnostic sampling. Off means the debug image is neither cleared nor written.
+public static const uint HAND_DEBUG = 1024u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;

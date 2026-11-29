@@ -89,13 +89,16 @@ void main(uint3 dispatchId : SV_DispatchThreadID) {
     float4 normalRough = gNormal[guidePix];
     float3 dbg;
     if (pc.debugView == 10u) {
-        // Tracked-view-model sky visibility: white = the hand sees sky, black = fully occluded.
-        float visibility = gHandDebug[guidePix].x;
-        dbg = float3(visibility, visibility, visibility);
+        // Hand sky visibility. R = visibility among geometric-hemisphere samples, G = fraction of
+        // samples that passed the hemisphere test. Low G means a normal-map/shading-normal problem;
+        // low R with high G means the world really blocks the sky.
+        float4 hand = gHandDebug[guidePix];
+        dbg = float3(hand.x, hand.w, 0.0);
     } else if (pc.debugView == 11u) {
-        // Tracked-view-model direct sun/moon visibility: white = unshadowed, black = shadowed.
-        float visibility = gHandDebug[guidePix].y;
-        dbg = float3(visibility, visibility, visibility);
+        // Hand direct visibility. R = shadow-ray visibility, G = a shadow ray actually ran. Black
+        // means the hand faced away from the light, not that it was shadowed.
+        float4 hand = gHandDebug[guidePix];
+        dbg = float3(hand.y, hand.z, 0.0);
     } else if (pc.debugView == 8u) {
         float luminance = dot(max(sceneImage[pix].rgb, float3(0.0)), ACESCG_LUMA);
         float exposedLuminance = luminance * max(exposureImage[int2(0, 0)], 0.0);

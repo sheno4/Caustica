@@ -119,6 +119,8 @@ public final class RtComposite {
     private static final int VR_AVATAR_PRESENT = 1 << 8;
     // Bit 9: derived from the config every frame, so the ambient can be toggled live.
     private static final int VIEW_MODEL_AMBIENT = 1 << 9;
+    // Bit 10: the hand visibility debug views are active. Only then does the raygen write gHandDebug.
+    private static final int HAND_DEBUG = 1 << 10;
     private static final Float2 ZERO_UV = new Float2(0f, 0f);
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
@@ -906,7 +908,8 @@ public final class RtComposite {
                 targets.gMotion = ctx.createStorageImage(width, height, rg16, "guide motion");
                 targets.gSpecAlbedo = ctx.createStorageImage(width, height, rgba16, "guide specular albedo");
                 targets.gSpecMotion = ctx.createStorageImage(width, height, rg16, "guide specular motion");
-                targets.gHandDebug = ctx.createStorageImage(width, height, rgba16, "guide hand visibility");
+                targets.gHandDebug = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM,
+                        "guide hand visibility");
                 targets.views = new long[]{targets.color.view, targets.gNormal.view, targets.gAlbedo.view,
                         targets.gDepth.view, targets.gMotion.view, targets.gSpecAlbedo.view, targets.gSpecMotion.view};
                 return targets;
@@ -1158,6 +1161,9 @@ public final class RtComposite {
             }
             if (viewModelAmbient()) {
                 flags |= VIEW_MODEL_AMBIENT;
+            }
+            if (debugView() == 10 || debugView() == 11) {
+                flags |= HAND_DEBUG;
             }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint

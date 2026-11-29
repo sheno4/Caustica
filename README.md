@@ -118,9 +118,12 @@ diffuse path's sky sample instead of adding a second sky term.
 (one visibility ray each); it is exposed in Video Settings and as
 `composite.view-model-ambient-samples`, and **Hand Sky Ambient**
 (`composite.view-model-ambient`) toggles the feature.
-**Debug View** 10 and 11 show the tracked hands' sky visibility and direct
-sun/moon visibility, so an ambient or shadow problem can be told apart from the
-normal lighting path.
+**Debug View** 10 and 11 show the tracked hands' lighting. 10 (Hand Sky Visibility):
+red = sky visibility, green = fraction of samples inside the geometric hemisphere
+(low green points at a shading-normal problem, low red at world occlusion).
+11 (Hand Sun Visibility): red = direct sun/moon visibility, green = a shadow ray
+actually ran; black means the hand faced away from the light, not that it was
+shadowed. Both views are sampled and averaged over every hand hit in the frame.
 
 ## Status
 
