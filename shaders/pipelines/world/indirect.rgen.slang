@@ -125,6 +125,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
+    bool ambientFeatureOn = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u;
+    bool handDebugOn = (worldPush.flags & HAND_DEBUG) != 0u;
     uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
     bool sampledViewModelLights = false;
     bool hasViewModelLights = worldPush.viewModelLightTriangles > 0u || worldPush.viewModelLightFootprintCount > 0u;
@@ -197,7 +199,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
         uint heldSlot = payloadHeldSlot();
-        bool trackedHit = isTrackedViewModel(payloadViewModel());
+        bool viewModelHit = payloadViewModel();
+        bool trackedHit = isTrackedViewModel(viewModelHit);
+        // The hand diagnostics also cover desktop first-person hands: those are view-model hits without
+        // the tracked-geometry flag, and the VR-only ambient never applies to them.
+        bool handDiagnosticHit = viewModelHit && (trackedHit || handDebugOn);
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
         viewModelPath = viewModelPath || payloadViewModel();
@@ -400,7 +406,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (ndl > 0.0) {
             VisibilityResult shadow = visibility(shadowMask, p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
-            if (trackedHit) {
+            if (viewModelHit && handDebugOn) {
                 sunVisibility = luminance(vis);
                 sunTestValid = 1.0;
             }
@@ -466,11 +472,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         // sample's sky rather than adding a second sky term (see ambientCoversSky). An invalid shading or
         // geometric normal contributes nothing and must not suppress that sky sample either.
         bool ambientNormalValid = dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8;
-        bool ambientFeatureOn = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u;
-        bool handDebugOn = (worldPush.flags & HAND_DEBUG) != 0u;
-        // The diagnostic runs whenever either the feature or its debug view needs it. Only the feature
-        // path feeds L and the sky-sample suppression. When the feature is off, the diagnostic uses its
-        // own seed so enabling a debug view cannot change the path's BSDF or Russian-roulette draws.
+        // The diagnostic runs whenever either the feature or its debug view needs it. Only the tracked
+        // (VR) feature path feeds L and the sky-sample suppression. When the feature is off — which
+        // includes every desktop hand, where the ambient never applies — the diagnostic uses its own
+        // seed so enabling a debug view cannot change the path's BSDF or Russian-roulette draws.
         float skyVisibility = 0.0;
         float hemisphereAcceptance = 0.0;
         if (trackedHit && ambientNormalValid && ambientFeatureOn) {
@@ -479,7 +484,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                     skyVisibility, hemisphereAcceptance);
             L += throughput * diffAlb * INV_PI * ambient;
             ambientPending = true;
-        } else if (trackedHit && ambientNormalValid && handDebugOn) {
+        } else if (handDiagnosticHit && ambientNormalValid && handDebugOn) {
             uint ambientSamples = max(1u, min(worldPush.viewModelAmbientSamples, 8u));
             uint diagnosticSeed = pix.x * 73856093u ^ pix.y * 19349663u
                     ^ worldPush.frameIndex * 83492791u ^ sampleIndex * 2654435761u;
@@ -487,7 +492,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             viewModelSkyAmbient(p, biasNormal, n, ambientSamples, diagnosticSeed,
                     skyVisibility, hemisphereAcceptance);
         }
-        if (trackedHit && handDebugOn) {
+        if (handDiagnosticHit && handDebugOn) {
             // Weighted accumulators: x = sum(sky visibility * acceptance), y = sum(sun visibility over
             // valid tests), z = number of valid tests, w = sum(acceptance). See the final division in
             // main() for the normalisation.

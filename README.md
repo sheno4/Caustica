@@ -126,6 +126,10 @@ at world occlusion).
 ran a shadow ray, green = fraction of hand hits that ran one; black means no hand
 hit faced the light, not that it was shadowed. Both views accumulate over every
 hand hit in the frame and are only computed while active.
+They cover Vivecraft tracked hands and, with First-Person PBR enabled (the
+default), desktop first-person hands. The hemisphere-acceptance channel is only
+meaningful for tracked VR hands: desktop hands carry only the shading normal, so
+its value stays near one there.
 
 ## Status
 
