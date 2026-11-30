@@ -27,7 +27,8 @@ public PathSegment tracePrimary(PathSegment seg,
                                 DevicePtr<PackedPathSegment> queue,
                                 uint splitRecord,
                                 float2 ndc,
-                                out uint nextRecord) {
+                                out uint nextRecord,
+                                out bool primaryVrWater) {
     float3 ro = seg.ro;
     float3 rd = seg.rd;
     float3 throughput = seg.throughput;
@@ -38,6 +39,7 @@ public PathSegment tracePrimary(PathSegment seg,
     bool showCelestial = seg.showCelestial;
     bool waterWaves = (worldPush.flags & 16u) != 0u;
     nextRecord = PATH_NO_NEXT;
+    primaryVrWater = false;
 
     {
         int bounce = seg.bounce;
@@ -119,13 +121,14 @@ public PathSegment tracePrimary(PathSegment seg,
                            RAY_CONE_MIN_WIDTH);
 
         bool isWater = material == MATERIAL_WATER;
+        primaryVrWater = bounce == 0 && isWater && (worldPush.flags & VR_EYE_VIEW) != 0u;
         bool entering = payloadDielectricEntering();
         float3 geometricNormal = n;
         float3 previousNormal = n;
         if (isWater && waterWaves) {
             float2 waterDomain = hitPos.xz + worldPush.waterAnchor.xy;
             float waterFootprint = rayConeWidth / max(abs(dot(-rd, geometricNormal)), 0.2);
-            if (bounce == 0 && abs(geometricNormal.y) >= 0.5) {
+            if (bounce == 0 && !primaryVrWater && abs(geometricNormal.y) >= 0.5) {
                 float2 currentGrad;
                 float2 previousGrad;
                 waterWaveGradTemporal(waterDomain, worldPush.waterParams.w,
@@ -162,7 +165,9 @@ public PathSegment tracePrimary(PathSegment seg,
                                       gv_rough, float3(F, F, F));
             gv_spec.viewModel = viewModelHit;
             gv_spec.excludedOwnerHeldSlot = heldSlot;
-            if (dot(transmittedDir, transmittedDir) > 0.0) {
+            // The stereo water guide tracks the actual interface. The bottom is reached through
+            // refraction and its direct projection does not describe the water pixel's motion.
+            if (!primaryVrWater && dot(transmittedDir, transmittedDir) > 0.0) {
                 MediumStack guideMedium = medium;
                 if (entering) {
                     mediumPush(guideMedium, entered);
@@ -263,9 +268,12 @@ void main() {
     PathSegment current = makePathSegment(origin, dir, float3(1.0, 1.0, 1.0),
             cameraMedium, 0.0, rayConeSpread, seed, 0, true, false);
     uint nextRecord;
+    bool primaryVrWater;
     PathSegment terminal = tracePrimary(
-            current, queue, splitRecord, jndc, nextRecord);
-    queue[pixelIndex] = packPathSegment(terminal, nextRecord);
+            current, queue, splitRecord, jndc, nextRecord, primaryVrWater);
+    PackedPathSegment firstRecord = packPathSegment(terminal, nextRecord);
+    if (primaryVrWater) firstRecord.pathFlags |= PATH_PRIMARY_VR_WATER;
+    queue[pixelIndex] = firstRecord;
 
-    writeGuides(pix, dir, jndc, size, rayConeSpread);
+    writeGuides(pix, dir, jndc, size, rayConeSpread, primaryVrWater);
 }

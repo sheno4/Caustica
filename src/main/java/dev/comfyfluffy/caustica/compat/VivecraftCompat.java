@@ -48,6 +48,10 @@ public final class VivecraftCompat {
         static HeadPose pose = hasEyeIntegration() ? resolveHeadPose() : null;
     }
 
+    private static final class StereoFrameAccess {
+        static Field frameIndex = hasEyeIntegration() ? resolveFrameIndex() : null;
+    }
+
     private static final class HandAccess {
         static HandHooks hooks = hasEyeIntegration() ? resolveHandHooks() : null;
         static HiddenHands hidden;
@@ -61,6 +65,19 @@ public final class VivecraftCompat {
 
     public static boolean hasEyeIntegration() {
         return Access.HOOKS != null;
+    }
+
+    /** Vivecraft's render frame index, shared by the two eye passes. */
+    public static long stereoFrameIndex() {
+        Field frameIndex = StereoFrameAccess.frameIndex;
+        if (frameIndex == null) return -1;
+        try {
+            return frameIndex.getLong(Access.HOOKS.holder.invoke(null));
+        } catch (ReflectiveOperationException e) {
+            StereoFrameAccess.frameIndex = null;
+            CausticaMod.LOGGER.warn("Cannot read the Vivecraft stereo frame index", e);
+            return -1;
+        }
     }
 
     public static Matrix4f headViewRotation() {
@@ -325,6 +342,15 @@ public final class VivecraftCompat {
             return new HeadPose(modelView, pass.getField("VANILLA").get(null));
         } catch (ReflectiveOperationException | LinkageError e) {
             CausticaMod.LOGGER.warn("Vivecraft head pose is unavailable; cannot align foveated views", e);
+            return null;
+        }
+    }
+
+    private static Field resolveFrameIndex() {
+        try {
+            return Access.HOOKS.holder.getReturnType().getField("frameIndex");
+        } catch (ReflectiveOperationException | LinkageError e) {
+            CausticaMod.LOGGER.warn("Vivecraft stereo frame index is unavailable", e);
             return null;
         }
     }

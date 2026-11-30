@@ -118,6 +118,7 @@ public final class RtComposite {
     private static final int VIEW_MODEL_FOREGROUND = 1 << 7;
     private static final int VR_AVATAR_PRESENT = 1 << 8;
     private static final int VIEW_MODEL_AMBIENT = 1 << 9;
+    private static final int VR_EYE_VIEW = 1 << 10;
     private static final Float2 ZERO_UV = new Float2(0f, 0f);
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
@@ -274,6 +275,8 @@ public final class RtComposite {
     private View capturedView = View.DESKTOP;
     private Object temporalLevel;
     private boolean temporalVr;
+    private long vrWaterFrame = -1;
+    private float vrWaterTime;
 
     private static final class MotionHistory {
         final Matrix4f projection = new Matrix4f();
@@ -295,6 +298,7 @@ public final class RtComposite {
     }
 
     private void resetTemporalHistory() {
+        vrWaterFrame = -1;
         for (MotionHistory history : new MotionHistory[]{desktopMotion, leftMotion, rightMotion}) {
             history.valid = false;
             history.insetValid = false;
@@ -1147,8 +1151,11 @@ public final class RtComposite {
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
-            if (capturedView.isEye() && CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value()) {
-                flags |= VIEW_MODEL_AMBIENT;
+            if (capturedView.isEye()) {
+                flags |= VR_EYE_VIEW;
+                if (CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value()) {
+                    flags |= VIEW_MODEL_AMBIENT;
+                }
             }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
@@ -1160,7 +1167,15 @@ public final class RtComposite {
                 wtg = ((wc >> 8) & 0xFF) / 255f;
                 wtb = (wc & 0xFF) / 255f;
             }
-            float waterWaveTime = (float) (System.nanoTime() / 1.0e9 % 3600.0);
+            long stereoFrame = capturedView.isEye() ? VivecraftCompat.stereoFrameIndex() : -1;
+            float waterWaveTime;
+            if (stereoFrame >= 0 && stereoFrame == vrWaterFrame) {
+                waterWaveTime = vrWaterTime;
+            } else {
+                waterWaveTime = (float) (System.nanoTime() / 1.0e9 % 3600.0);
+                vrWaterFrame = stereoFrame;
+                vrWaterTime = waterWaveTime;
+            }
             float waterWaveDelta = waterWaveTime - history.waveTime;
             // A first frame, long pause, or one-hour phase wrap has no adjacent wave frame to reproject.
             // Use the current phase so the reflection MV is neutral instead of manufacturing a huge jump.

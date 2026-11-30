@@ -13,6 +13,7 @@ public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
 public static const uint VIEW_MODEL_AMBIENT = 512u;
+public static const uint VR_EYE_VIEW = 1024u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
