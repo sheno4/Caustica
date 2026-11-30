@@ -61,6 +61,7 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
     p.emissionSss = 0u;
     p.iorTransmission = 0u;
     p.rayCone = rayCone;
+    p.transmissiveHit = 0u;
     return p;
 }
 
@@ -158,6 +159,9 @@ public Payload makeShadowPayload() {
     shadowPayload.emissionSss = 0u;
     shadowPayload.iorTransmission = 0u;
     shadowPayload.rayCone = 0u;
+    // Any-hit pass-throughs set this. A pure white water hit tints by one and leaves the transmittance
+    // untouched, so the hit itself has to be reported separately from how much light survived.
+    shadowPayload.transmissiveHit = 0u;
     return shadowPayload;
 }
 
@@ -178,6 +182,8 @@ public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, flo
     result.transmittance = shadowPayload.flags == 0u
             ? unpackAlbedo(shadowPayload) : float3(0.0, 0.0, 0.0);
     result.waterHitT = shadowPayload.hitT;
+    // A transmissive pass-through reports the hit even when its tint left the transmittance at one.
+    result.hitAny = shadowPayload.flags != 0u || shadowPayload.transmissiveHit != 0u;
     return result;
 }
 

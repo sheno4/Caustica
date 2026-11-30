@@ -63,12 +63,45 @@ final class RtHandAmbientContractTest {
     @Test
     void transmissiveMaterialsOccludeTheAmbient() throws IOException {
         String indirect = shader("indirect.rgen.slang");
-        assertTrue(indirect.contains("minTransmittance < 1.0 - 1.0e-4"),
-                "transmittance below one must count as occluded so the path tracer owns transmission");
+        assertTrue(indirect.contains("if (visibility(CULL_SECONDARY, origin, dir, 10000.0).hitAny)"),
+                "the ambient must decide occlusion from the shadow ray's hit flag");
+        assertFalse(indirect.contains("minTransmittance"),
+                "transmittance must not decide occlusion: a white water hit can leave it at one");
         assertTrue(indirect.contains("irradiance += radiance;"),
                 "only unobstructed sky radiance may enter the ambient");
-        assertFalse(indirect.contains("irradiance += radiance * transmittance;"),
-                "transmitted sky would double count the refraction the path tracer already integrates");
+    }
+
+    @Test
+    void pureWhiteWaterHitCountsAsOccluded() throws IOException {
+        String anyHit = shader("any_hit.rahit.slang");
+        String trace = shader("trace.slang");
+        String core = shader("world_core.slang");
+
+        // The water pass-through tints by lerp(white, tint, WATER_SHADOW_TINT). For a white water
+        // colour that is exactly one, so the transmittance cannot represent the hit.
+        assertTrue(anyHit.contains("lerp(float3(1.0, 1.0, 1.0), tint, WATER_SHADOW_TINT)"),
+                "water tint expression changed; the white-water counterexample depends on it");
+        assertTrue(anyHit.contains("payload.transmissiveHit = 1u;"),
+                "transmissive pass-throughs must report the hit independently of the tint");
+        assertTrue(trace.contains(
+                        "result.hitAny = shadowPayload.flags != 0u || shadowPayload.transmissiveHit != 0u;"),
+                "visibility() must derive hitAny from the hit flag, not from transmittance");
+        assertTrue(core.contains("public bool hitAny;"));
+
+        // Numeric counterexample: white water (1,1,1) with WATER_SHADOW_TINT = 0.5 lerps back to 1, so
+        // the tinted transmittance stays exactly one while the ray did hit the water surface.
+        float white = 1.0f;
+        float waterTint = 0.5f;
+        float transmittance = white * (1.0f - waterTint) + white * waterTint;
+        assertEquals(1.0f, transmittance, 0.0f, "white water must leave the transmittance at one");
+        assertFalse(ambientSkyAllowed(true),
+                "a water hit must occlude the ambient even when transmittance is one");
+        assertTrue(ambientSkyAllowed(false), "a clear miss must still see the sky");
+    }
+
+    /** Mirror of the ambient's rule: only a true miss contributes sky. */
+    private static boolean ambientSkyAllowed(boolean hitAny) {
+        return !hitAny;
     }
 
     @Test

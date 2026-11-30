@@ -187,6 +187,10 @@ public struct Payload {
     public uint   emissionSss; // packHalf2x16(emission, sss)
     public uint   iorTransmission; // packHalf2x16(IOR, transmission factor)
     public uint   rayCone;     // incoming cone width/spread, or outgoing RGB8 on a glint hit
+    // Shadow rays only: set by an any-hit that passed the ray through a transmissive material
+    // (water, glass, translucent). The transmittance alone cannot report that: a pure white water
+    // hit tints by one, so this separates "geometry was hit" from "how much light survived".
+    public uint   transmissiveHit;
 };
 
 public static const uint PAYLOAD_SHOW_CELESTIAL = 4u;

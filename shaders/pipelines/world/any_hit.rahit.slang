@@ -102,6 +102,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                     srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
             float3 tint = bt709ToAcesCg(tint709);
             packAlbedo(payload, unpackAlbedo(payload) * tint * clamp(materialHeader.params.w, 0.0, 1.0));
+            payload.transmissiveHit = 1u;
             IgnoreHit();
         }
         if (instanceKind == ENTITY_BIT && shadowRay && materialHeader.model == MATERIAL_WATER) {
@@ -111,6 +112,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                     * lerp(float3(1.0, 1.0, 1.0), tint, WATER_SHADOW_TINT)
                     * clamp(materialHeader.params.w, 0.0, 1.0));
             payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
+            payload.transmissiveHit = 1u;
             IgnoreHit();
         }
         return;
@@ -130,6 +132,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         // lane. For an underwater shading point this is the exit point of its sun shadow ray, where
         // world.rgen evaluates the wave-refraction caustic. visibility() seeds the -1 sentinel.
         payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
+        payload.transmissiveHit = 1u;
         IgnoreHit();
     }
 
@@ -153,6 +156,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         // white/clear-glass case it's meant to cover.
         packAlbedo(payload, unpackAlbedo(payload)
                 * exp(-colorExtinction * materialHeader.average.a - TRANSLUCENT_NEUTRAL_EXTINCTION));
+        payload.transmissiveHit = 1u;
         IgnoreHit();
     }
 

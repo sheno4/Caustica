@@ -54,12 +54,11 @@ static uint handDebugCount = 0u;
  * normal-mapped shading normal cannot leak sky light through the surface.
  *
  * <p>The visibility rays use {@code CULL_SECONDARY}. Transparent and refractive materials are treated
- * as occluders: their shadow transmittance is not multiplied in, because the path tracer owns their
- * refraction and would otherwise count the sky behind them twice. Only a ray that misses the scene
- * entirely (transmittance exactly one) contributes. Radiance is converted from BT.709 to ACEScg
- * before it meets the ACEScg transmittance, never after. The estimate covers the atmosphere and the
- * airglow floor; the starfield is deliberately excluded because its diffuse irradiance is negligible,
- * so replacing a diffuse sky sample drops that (negligible) star term.
+ * as occluders: the shadow ray's hit flag decides, not its transmittance, because the path tracer owns
+ * their refraction and would otherwise count the sky behind them twice. Radiance is converted from
+ * BT.709 to ACEScg before it meets the ACEScg transmittance, never after. The estimate covers the
+ * atmosphere and the airglow floor; the starfield is deliberately excluded because its diffuse
+ * irradiance is negligible, so replacing a diffuse sky sample drops that (negligible) star term.
  *
  * <p>Returns irradiance in ACEScg (cd/m²·sr) and reports, for diagnostics, the mean unobstructed sky
  * visibility over directions that passed the geometric hemisphere test and the fraction that passed
@@ -91,11 +90,10 @@ public float3 viewModelSkyAmbient(float3 origin, float3 geometricNormal, float3 
         if (max(radiance.r, max(radiance.g, radiance.b)) <= 0.0) {
             continue; // black sky direction: no ray needed, contribution is zero either way
         }
-        // Only a real miss leaves the transmittance at one. Any accepted or tinted hit — opaque,
-        // water, glass, translucent — makes it a shadowed direction for the ambient.
-        float3 transmittance = visibility(CULL_SECONDARY, origin, dir, 10000.0).transmittance;
-        float minTransmittance = min(transmittance.r, min(transmittance.g, transmittance.b));
-        if (minTransmittance < 1.0 - 1.0e-4) {
+        // Any hit — opaque, water, glass or translucent — makes this a shadowed direction for the
+        // ambient. The hit flag is authoritative: pure white water tints by one and leaves the
+        // transmittance untouched, so transmittance alone cannot distinguish it from a clear miss.
+        if (visibility(CULL_SECONDARY, origin, dir, 10000.0).hitAny) {
             continue;
         }
         irradiance += radiance;
