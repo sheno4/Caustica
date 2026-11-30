@@ -20,10 +20,6 @@ import world_common;
 [[vk::binding(10, 0)]] public Sampler2D skyViewLut;
 [[vk::binding(11, 0)]] public Sampler2D transmittanceLut;
 [[vk::binding(12, 0)]] public Sampler2D insetRadiance;
-// Tracked-view-model lighting diagnostics, 8 bits per channel is display precision:
-// x = sky visibility among geometric-hemisphere samples, y = direct sun/moon visibility,
-// z = a direct shadow ray actually ran, w = geometric-hemisphere sample acceptance.
-[[vk::binding(13, 0)]] [format("rgba8")] public RWTexture2D<float4> gHandDebug;
 
 [[vk::binding(0, 1)]] public Sampler2D entityAlbedoTex[];
 [[vk::binding(1, 1)]] public Sampler2D materialSurface0Tex[];

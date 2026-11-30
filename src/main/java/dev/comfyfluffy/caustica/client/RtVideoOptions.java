@@ -74,8 +74,7 @@ public final class RtVideoOptions {
         String key = "caustica.options.rt.viewModelAmbientSamples";
         IntSetting setting = CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT_SAMPLES;
         return new OptionInstance<>(key, OptionInstance.cachedConstantTooltip(Component.translatable(key + ".tooltip")),
-                (caption, value) -> Options.genericValueLabel(caption, value),
-                new OptionInstance.IntRange(1, 8), Math.clamp(setting.value(), 1, 8), setting::set);
+                Options::genericValueLabel, new OptionInstance.IntRange(1, 8), setting.value(), setting::set);
     }
 
     public static OptionInstance<Integer> foveationWidePercent() {
@@ -264,8 +263,8 @@ public final class RtVideoOptions {
             // CycleButton (used for Enum values) already prepends "caption: " itself (DisplayState.
             // NAME_AND_VALUE), so this must return only the value's text, not caption + value again.
             (caption, value) -> Component.translatable("caustica.options.rt.debugView." + value),
-            new OptionInstance.Enum<>(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), Codec.INT),
-            Math.clamp(setting.value(), 0, 11),
+            new OptionInstance.Enum<>(List.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9), Codec.INT),
+            Math.clamp(setting.value(), 0, 9),
             setting::set);
     }
 

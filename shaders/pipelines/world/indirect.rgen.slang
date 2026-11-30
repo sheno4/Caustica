@@ -36,73 +36,20 @@ import foveation;
 
 static const float GLINT_RADIANCE_SCALE = 300.0; // cd/m² at full texture intensity
 
-// Per-pixel tracked-view-model diagnostic accumulation. TracePath runs once per sample and per path
-// leaf, so summing here and writing the mean after the sample loops keeps the debug view independent
-// of which sample happened to reach the hand last.
-static float4 handDebugSum = float4(0.0);
-static uint handDebugCount = 0u;
-
-/**
- * Sky diffuse irradiance at a tracked view model, occluded by world geometry only.
- *
- * <p>These surfaces are the player's own hands and held items. Their diffuse GI is enclosed by the
- * player's body, so one path sample reads the body instead of the sky and the hands render dark in
- * daylight. The owner is already excluded from their sun shadow and from their diffuse GI
- * ({@code secondaryRadianceCullMask}), and this applies the same policy to the sky: the ambient is the
- * sky above the body, occluded by the world. A direction below the geometric hemisphere is an occluded
- * sample rather than a redraw, so the cosine distribution and the π/N weight stay untouched while a
- * normal-mapped shading normal cannot leak sky light through the surface.
- *
- * <p>The visibility rays use {@code CULL_SECONDARY}. Transparent and refractive materials are treated
- * as occluders: the shadow ray's hit flag decides, not its transmittance, because the path tracer owns
- * their refraction and would otherwise count the sky behind them twice. Radiance is converted from
- * BT.709 to ACEScg before it meets the ACEScg transmittance, never after. The estimate covers the
- * atmosphere and the airglow floor; the starfield is deliberately excluded because its diffuse
- * irradiance is negligible, so replacing a diffuse sky sample drops that (negligible) star term.
- *
- * <p>Returns irradiance in ACEScg (cd/m²·sr) and reports, for diagnostics, the mean unobstructed sky
- * visibility over directions that passed the geometric hemisphere test and the fraction that passed
- * it.
- */
-public float3 viewModelSkyAmbient(float3 origin, float3 geometricNormal, float3 normal, uint sampleCount,
-                                  inout uint seed, out float skyVisibility, out float hemisphereAcceptance) {
-    skyVisibility = 0.0;
-    hemisphereAcceptance = 0.0;
-    // A degenerate normal would make every cosine direction NaN; tracing that is undefined on the
-    // GPU, so report no ambient rather than an invalid ray.
-    if (!(dot(normal, normal) >= 1.0e-8) || !(dot(geometricNormal, geometricNormal) >= 1.0e-8)) {
-        return float3(0.0, 0.0, 0.0);
+float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal, uint seed) {
+    uint samples = clamp(worldPush.viewModelAmbientSamples, 1u, 8u);
+    uint mask = secondaryRadianceCullMask(true, false) & ~CULL_CAMERA_OWNER;
+    float3 sum = float3(0.0);
+    for (uint i = 0u; i < samples; ++i) {
+        float radiusSample = rndf(seed);
+        float azimuthSample = (float(i) + rndf(seed)) / float(samples);
+        float3 direction = cosineDir(normal, float2(radiusSample, azimuthSample));
+        if (dot(geometricNormal, direction) > 0.0) {
+            sum += traceDiffuseSky(mask, origin, direction);
+        }
     }
-    float3 geoN = normalize(geometricNormal);
-    SkyState sky = skyState(worldPush);
-    float3 irradiance = float3(0.0, 0.0, 0.0);
-    float visible = 0.0;
-    uint accepted = 0u;
-    for (uint i = 0u; i < sampleCount; ++i) {
-        float3 dir = cosineDir(normal, seed);
-        if (dot(geoN, dir) <= 0.0) {
-            continue; // below the surface: the surface itself occludes this direction
-        }
-        accepted++;
-        // The LUT holds the atmosphere only; the airglow floor is isotropic. Convert to ACEScg here,
-        // before the (also ACEScg) transmittance, so the transmittance is not double-converted.
-        float3 radiance = bt709ToAcesCg(skyDomeRadiance(sky, dir, skyViewLut) + sky.airglowLuminance);
-        if (max(radiance.r, max(radiance.g, radiance.b)) <= 0.0) {
-            continue; // black sky direction: no ray needed, contribution is zero either way
-        }
-        // Any hit — opaque, water, glass or translucent — makes this a shadowed direction for the
-        // ambient. The hit flag is authoritative: pure white water tints by one and leaves the
-        // transmittance untouched, so transmittance alone cannot distinguish it from a clear miss.
-        if (visibility(CULL_SECONDARY, origin, dir, 10000.0).hitAny) {
-            continue;
-        }
-        irradiance += radiance;
-        visible += 1.0;
-    }
-    float count = float(max(sampleCount, 1u));
-    hemisphereAcceptance = float(accepted) / count;
-    skyVisibility = accepted > 0u ? visible / float(accepted) : 0.0;
-    return irradiance * (PI / count);
+    // With cosine-weighted sampling, the Lambertian BRDF and PDF leave only diffuse albedo.
+    return sum / float(samples);
 }
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
@@ -141,8 +88,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
-    bool ambientFeatureOn = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u;
-    bool handDebugOn = (worldPush.flags & HAND_DEBUG) != 0u;
+    bool handDiffuseSegment = false;
     uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
     bool sampledViewModelLights = false;
     bool hasViewModelLights = worldPush.viewModelLightTriangles > 0u || worldPush.viewModelLightFootprintCount > 0u;
@@ -153,15 +99,6 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // remains active with its full configured candidate count at every hit. Pass A's primary/interface
     // prefix is outside this SSS quality budget.
     int indirectDepth = 0;
-    // Tracked view-model sky ambient, and whether it already covers the next diffuse sample's sky.
-    // The ambient integrates the atmosphere and airglow over the hemisphere; skipping the single GI
-    // sample that would otherwise add the sky again keeps that energy unchanged. The starfield is not
-    // part of either term: its diffuse irradiance is negligible and is deliberately omitted.
-    bool ambientCoversSky = false;
-    bool ambientPending = false;
-    // Debug-only: tracked-view-model direct and sky visibility, accumulated for gHandDebug.
-    float sunVisibility = 0.0;
-    float sunTestValid = 0.0;
     float2 size = float2(DispatchRaysDimensions().xy);
     float2 ndc = ((float2(pix) + 0.5) / size + worldPush.jitter / size) * 2.0 - 1.0;
     for (int bounce = seg.bounce; bounce <= maxBounces; bounce++) {
@@ -170,6 +107,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (bounce != 0 || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool directView = bounce == 0;
             uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
+            if (handDiffuseSegment) mask &= ~CULL_CAMERA_OWNER;
 #ifdef CAUSTICA_ENABLE_EXT_SER
             // Keep roulette eligibility and the path cap in separate coherence groups.
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
@@ -195,13 +133,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // surface words as a full float3, so this is absolute scene units with nothing to undo. The
             // packed show-celestial flag decides whether this path segment may see the bright disc.
             float3 sky = payloadSky();
-            if (!ambientCoversSky) {
-                L += throughput * sky; // escaped to sky
-            }
+            if (!handDiffuseSegment) L += throughput * sky; // escaped to sky
             break;
         }
-        ambientCoversSky = false;
-        ambientPending = false;
+        handDiffuseSegment = false;
 
         // Beer–Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
         // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
@@ -216,19 +151,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
         uint heldSlot = payloadHeldSlot();
-        bool viewModelHit = payloadViewModel();
-        bool trackedHit = isTrackedViewModel(viewModelHit);
-        // The hand diagnostics also cover desktop first-person hands: those are view-model hits without
-        // the tracked-geometry flag, and the VR-only ambient never applies to them.
-        bool handDiagnosticHit = viewModelHit && (trackedHit || handDebugOn);
+        bool trackedHit = isTrackedViewModel(payloadViewModel());
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
         viewModelPath = viewModelPath || payloadViewModel();
         uint shadowMask = shadowCullMask(viewModelPath);
         int hitDepth = indirectDepth++;
-        // A tracked hit writes its own NEE result; never let a previous hit's value leak into it.
-        sunVisibility = 0.0;
-        sunTestValid = 0.0;
 
         // Minecraft's glint blend adds the squared source color at the visible item surface.
         // Convert that artistic overlay to scene radiance without participating in light sampling.
@@ -423,10 +351,6 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (ndl > 0.0) {
             VisibilityResult shadow = visibility(shadowMask, p, lightDir, 10000.0);
             float3 vis = shadow.transmittance;
-            if (viewModelHit && handDebugOn) {
-                sunVisibility = luminance(vis);
-                sunTestValid = 1.0;
-            }
             // Underwater receiver whose shadow ray crossed a water surface: scale the direct light by
             // the wave-refraction caustic at the exit point. Focusing scales the incident irradiance,
             // so it applies to the whole NEE term (diffuse + specular).
@@ -482,42 +406,17 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             }
         }
 
-        // Sky ambient for tracked view models. These are the player's own hands and held items, and the
-        // owner avatar is already excluded from their sun shadow and their diffuse GI; the same policy
-        // applies to the sky, because the body wrapped around them would otherwise absorb every diffuse
-        // GI sample and leave the hands dark even in daylight. The ambient replaces the next diffuse
-        // sample's sky rather than adding a second sky term (see ambientCoversSky). An invalid shading or
-        // geometric normal contributes nothing and must not suppress that sky sample either.
-        bool ambientNormalValid = dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8;
-        // The diagnostic runs whenever either the feature or its debug view needs it. Only the tracked
-        // (VR) feature path feeds L and the sky-sample suppression. When the feature is off — which
-        // includes every desktop hand, where the ambient never applies — the diagnostic uses its own
-        // seed so enabling a debug view cannot change the path's BSDF or Russian-roulette draws.
-        float skyVisibility = 0.0;
-        float hemisphereAcceptance = 0.0;
-        if (trackedHit && ambientNormalValid && ambientFeatureOn) {
-            uint ambientSamples = max(1u, min(worldPush.viewModelAmbientSamples, 8u));
-            float3 ambient = viewModelSkyAmbient(p, biasNormal, n, ambientSamples, seed,
-                    skyVisibility, hemisphereAcceptance);
-            L += throughput * diffAlb * INV_PI * ambient;
-            ambientPending = true;
-        } else if (handDiagnosticHit && ambientNormalValid && handDebugOn) {
-            uint ambientSamples = max(1u, min(worldPush.viewModelAmbientSamples, 8u));
-            uint diagnosticSeed = pix.x * 73856093u ^ pix.y * 19349663u
-                    ^ worldPush.frameIndex * 83492791u ^ sampleIndex * 2654435761u;
-            diagnosticSeed = pcg(diagnosticSeed);
-            viewModelSkyAmbient(p, biasNormal, n, ambientSamples, diagnosticSeed,
-                    skyVisibility, hemisphereAcceptance);
-        }
-        if (handDiagnosticHit && handDebugOn) {
-            // Weighted accumulators: x = sum(sky visibility * acceptance), y = sum(sun visibility over
-            // valid tests), z = number of valid tests, w = sum(acceptance). See the final division in
-            // main() for the normalisation.
-            handDebugSum += float4(skyVisibility * hemisphereAcceptance,
-                    sunVisibility * sunTestValid,
-                    sunTestValid,
-                    hemisphereAcceptance);
-            handDebugCount++;
+        // The controller arms have a separate pose from the body. Exclude the body from the first
+        // diffuse segment off an arm, using the same visibility for its sky probes and continuation.
+        // Paths through water or other media use ordinary transport through their interfaces.
+        bool sampleHandSky = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
+                && trackedHit && (payload.flags & PAYLOAD_TRACKED_ARM) != 0u
+                && dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8
+                && medium.current.ior == 1.0 && !medium.current.water
+                && !any(medium.current.extinction > 0.0) && any(diffAlb > 0.0);
+        if (sampleHandSky) {
+            uint skySeed = seed ^ 0x6a09e667u;
+            L += throughput * diffAlb * sampleHandDiffuseSky(p, n, biasNormal, pcg(skySeed));
         }
 
         // Preserve all local lighting at the terminal hit, but do not sample a continuation that the
@@ -563,7 +462,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             sampledViewModelLights = hasViewModelLights;
-            ambientCoversSky = ambientPending;
+            // A surface hit still contributes GI. A direct miss is already included in the sky estimate.
+            handDiffuseSegment = sampleHandSky;
         }
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.
@@ -584,14 +484,6 @@ void main() {
     uint2 dispatchIndex = DispatchRaysIndex().xy;
     uint2 dimensions = DispatchRaysDimensions().xy;
     int2 pix = int2(dispatchIndex);
-    // Hand lighting diagnostics: cleared and written only while one of their debug views is active,
-    // so ordinary frames pay neither the clear nor the per-pixel store.
-    bool handDebugOn = (worldPush.flags & HAND_DEBUG) != 0u;
-    if (handDebugOn) {
-        handDebugSum = float4(0.0);
-        handDebugCount = 0u;
-        gHandDebug[dispatchIndex] = float4(0.0, 0.0, 0.0, 0.0);
-    }
 
     if ((worldPush.flags & 32u) != 0u) {
         float2 size = float2(dimensions);
@@ -631,23 +523,6 @@ void main() {
             break;
         }
         recordIndex = packed.nextRecord;
-    }
-    // Hand diagnostics: sky visibility is weighted by the hemisphere acceptance of the hit that produced
-    // it, direct visibility only counts hits where a shadow ray actually ran, and both denominators can
-    // legitimately be zero (e.g. every hand hit faced away from the light).
-    if (handDebugOn) {
-        if (handDebugCount > 0u) {
-            float hits = float(handDebugCount);
-            float acceptanceSum = handDebugSum.w;
-            float validTests = handDebugSum.z;
-            gHandDebug[dispatchIndex] = float4(
-                    acceptanceSum > 0.0 ? handDebugSum.x / acceptanceSum : 0.0,
-                    validTests > 0.0 ? handDebugSum.y / validTests : 0.0,
-                    validTests / hits,
-                    acceptanceSum / hits);
-        } else {
-            gHandDebug[dispatchIndex] = float4(0.0, 0.0, 0.0, 0.0);
-        }
     }
     // Pre-exposure is applied here and nowhere else: the entire path-traced result above is in absolute
     // scene units, and only the fp16 store is normalized.

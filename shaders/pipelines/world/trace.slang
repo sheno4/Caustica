@@ -12,13 +12,7 @@ public static const uint CULL_CAMERA_OWNER = 0x08u;
 public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
-// Bit 9: tracked view models (Vivecraft hands and held items) receive the sky diffuse ambient in
-// indirect.rgen. Their diffuse GI is enclosed by the owner avatar, so the ambient integrates the sky
-// with the owner excluded and replaces the diffuse path's next sky sample.
 public static const uint VIEW_MODEL_AMBIENT = 512u;
-// Bit 10: the "hand lighting" debug views are active, so the indirect raygen writes gHandDebug and
-// pays the extra diagnostic sampling. Off means the debug image is neither cleared nor written.
-public static const uint HAND_DEBUG = 1024u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
@@ -61,7 +55,6 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
     p.emissionSss = 0u;
     p.iorTransmission = 0u;
     p.rayCone = rayCone;
-    p.transmissiveHit = 0u;
     return p;
 }
 
@@ -105,6 +98,16 @@ public uint trackedGeometryFlags(uint mask, bool directView) {
     return PAYLOAD_SKIP_OWNER_HELD | (directView ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
 }
 
+public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
+    // Use the radiance hit records so cutouts, glass and water agree with the diffuse continuation.
+    // Only a miss evaluates the sky. A surface hit leaves the zero-initialized radiance untouched.
+    Payload sky = makeRadiancePayload(PAYLOAD_SKY_PROBE | trackedGeometryFlags(cullMask, false), 0u);
+    TraceRay(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
+            cullMask, SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
+            makeRay(origin, 0.0, direction, 10000.0), sky);
+    return unpackSky(sky);
+}
+
 public uint cameraCullMask() {
     return CULL_PRIMARY | trackedGeometryMask();
 }
@@ -119,12 +122,7 @@ public uint secondaryRadianceCullMask(bool viewModelPath, bool specularView) {
     // Reflection and transmission see the avatar's own held items and their model transforms.
     // Diffuse transport uses the tracked geometry sampled by the dynamic mesh light estimator.
     uint tracked = vrAvatar && specularView ? 0u : trackedGeometryMask();
-    // The owner's body must not shade its own first-person view model in diffuse transport: the sun
-    // shadow and the view-model sky ambient already exclude it, and letting diffuse GI hit the body
-    // would contradict that occlusion policy. Reflection and transmission keep it. Outside view-model
-    // paths the owner stays visible to indirect light and GI on desktop and in VR.
-    uint owner = (!viewModelPath || (vrAvatar && specularView)) ? CULL_CAMERA_OWNER : 0u;
-    return CULL_SECONDARY | tracked | owner;
+    return CULL_SECONDARY | tracked | (!viewModelPath || vrAvatar ? CULL_CAMERA_OWNER : 0u);
 }
 
 public bool isTrackedViewModel(bool viewModelHit) {
@@ -159,9 +157,6 @@ public Payload makeShadowPayload() {
     shadowPayload.emissionSss = 0u;
     shadowPayload.iorTransmission = 0u;
     shadowPayload.rayCone = 0u;
-    // Any-hit pass-throughs set this. A pure white water hit tints by one and leaves the transmittance
-    // untouched, so the hit itself has to be reported separately from how much light survived.
-    shadowPayload.transmissiveHit = 0u;
     return shadowPayload;
 }
 
@@ -182,8 +177,6 @@ public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, flo
     result.transmittance = shadowPayload.flags == 0u
             ? unpackAlbedo(shadowPayload) : float3(0.0, 0.0, 0.0);
     result.waterHitT = shadowPayload.hitT;
-    // A transmissive pass-through reports the hit even when its tint left the transmittance at one.
-    result.hitAny = shadowPayload.flags != 0u || shadowPayload.transmissiveHit != 0u;
     return result;
 }
 

@@ -16,9 +16,6 @@ public static Payload payload = {};
 public struct VisibilityResult {
     public float3 transmittance;
     public float waterHitT;
-    // True when the ray hit anything before reaching tmax, including a transmissive pass-through
-    // whose tint left the transmittance at one (for example pure white water).
-    public bool hitAny;
 };
 
 

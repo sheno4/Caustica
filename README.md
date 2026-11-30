@@ -109,27 +109,10 @@ lighting, bounced light and reflections.
 Enchantment glint adds Minecraft's animated texture to the traced item surface.
 Menu hands and unsupported custom draws use the native hand pass.
 
-VR hands and held items also receive a sky diffuse ambient. It integrates the
-atmosphere LUT over the hemisphere with the player's own avatar excluded from
-visibility (the same rule that keeps the avatar out of their sun shadow and their
-diffuse GI), rejects directions below the geometric hemisphere, and replaces the
-diffuse path's sky sample instead of adding a second sky term.
-**Hand Ambient Samples** sets how many sky directions each hand sample traces
-(one visibility ray each); it is exposed in Video Settings and as
-`composite.view-model-ambient-samples`, and **Hand Sky Ambient**
-(`composite.view-model-ambient`) toggles the feature.
-**Debug View** 10 and 11 show the tracked hands' lighting. 10 (Hand Sky Visibility):
-red = acceptance-weighted sky visibility, green = mean geometric-hemisphere
-acceptance over hand hits (low green points at a shading-normal problem, low red
-at world occlusion).
-11 (Hand Sun Visibility): red = direct sun/moon visibility averaged over hits that
-ran a shadow ray, green = fraction of hand hits that ran one; black means no hand
-hit faced the light, not that it was shadowed. Both views accumulate over every
-hand hit in the frame and are only computed while active.
-They cover Vivecraft tracked hands and, with First-Person PBR enabled (the
-default), desktop first-person hands. The hemisphere-acceptance channel is only
-meaningful for tracked VR hands: desktop hands carry only the shading normal, so
-its value stays near one there.
+**Hand Sky Ambient** samples the current sky on Vivecraft controller arms. World
+geometry and tracked held items can block the sky. The owner's avatar is excluded
+from the first diffuse segment off the arms. **Hand Ambient Samples** controls
+how many sky directions are sampled per hand hit (default 4).
 
 ## Status
 

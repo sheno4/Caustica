@@ -117,10 +117,7 @@ public final class RtComposite {
     private static final int VIEW_MODEL_PRESENT = 1 << 6;
     private static final int VIEW_MODEL_FOREGROUND = 1 << 7;
     private static final int VR_AVATAR_PRESENT = 1 << 8;
-    // Bit 9: derived from the config every frame, so the ambient can be toggled live.
     private static final int VIEW_MODEL_AMBIENT = 1 << 9;
-    // Bit 10: the hand visibility debug views are active. Only then does the raygen write gHandDebug.
-    private static final int HAND_DEBUG = 1 << 10;
     private static final Float2 ZERO_UV = new Float2(0f, 0f);
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
@@ -137,10 +134,6 @@ public final class RtComposite {
 
     private static boolean waterWaves() {
         return CausticaConfig.Rt.Composite.WATER_WAVES.value();
-    }
-
-    private static boolean viewModelAmbient() {
-        return CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value();
     }
 
     private static final int WATER_ANCHOR_MASK = 4095;
@@ -528,11 +521,7 @@ public final class RtComposite {
     }
 
     public boolean acceptsViewModel() {
-        // The hand lighting debug views are about the view model itself, so they keep it captured;
-        // every other debug view inspects one rectangular projection without it.
-        int debug = debugView();
-        return frameCaptured && CausticaConfig.Rt.Composite.FIRST_PERSON_PBR.value()
-                && (debug == 0 || debug == 10 || debug == 11);
+        return frameCaptured && CausticaConfig.Rt.Composite.FIRST_PERSON_PBR.value() && debugView() == 0;
     }
 
     public Matrix4f desktopViewModelPose(Matrix4fc rawProjection, Matrix4fc handBob,
@@ -706,7 +695,7 @@ public final class RtComposite {
             bloomPipeline.setImages(rrOutput.view, exposure.image().view, bloomLevels);
             debugPresentPipeline.setImages(displayImage.view, traceTargets.gNormal.view, traceTargets.gAlbedo.view, traceTargets.gDepth.view,
                     traceTargets.gMotion.view, traceTargets.gSpecAlbedo.view, traceTargets.gSpecMotion.view, rrOutput.view, exposure.image().view,
-                    exposure.stateBuffer(), traceTargets.gHandDebug.view);
+                    exposure.stateBuffer());
             // Cheap idempotent check every frame (not just on resize): if the exposure mode is switched
             // manual -> auto at runtime (video settings), the auto-mode histogram/state/pipeline must be
             // allocated before recordFrame's exposure.record() below needs them, or it throws.
@@ -896,11 +885,9 @@ public final class RtComposite {
         private RtImage gMotion;
         private RtImage gSpecAlbedo;
         private RtImage gSpecMotion;
-        // Tracked-view-model lighting diagnostics: x = sky visibility, y = direct light visibility.
-        private RtImage gHandDebug;
         private long[] views;
 
-        static TraceTargets create(RtContext ctx, int width, int height, boolean handDebug) {
+        static TraceTargets create(RtContext ctx, int width, int height) {
             TraceTargets targets = new TraceTargets();
             try {
                 int rgba16 = VK10.VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -912,10 +899,6 @@ public final class RtComposite {
                 targets.gMotion = ctx.createStorageImage(width, height, rg16, "guide motion");
                 targets.gSpecAlbedo = ctx.createStorageImage(width, height, rgba16, "guide specular albedo");
                 targets.gSpecMotion = ctx.createStorageImage(width, height, rg16, "guide specular motion");
-                // The hand visibility image is only allocated at trace resolution while one of its
-                // debug views is active; otherwise a 1x1 placeholder keeps the descriptor valid.
-                targets.gHandDebug = ctx.createStorageImage(handDebug ? width : 1, handDebug ? height : 1,
-                        VK10.VK_FORMAT_R8G8B8A8_UNORM, handDebug ? "hand visibility debug" : "hand visibility debug (inactive)");
                 targets.views = new long[]{targets.color.view, targets.gNormal.view, targets.gAlbedo.view,
                         targets.gDepth.view, targets.gMotion.view, targets.gSpecAlbedo.view, targets.gSpecMotion.view};
                 return targets;
@@ -926,7 +909,7 @@ public final class RtComposite {
         }
 
         void destroy() {
-            for (RtImage image : new RtImage[]{color, gNormal, gAlbedo, gDepth, gMotion, gSpecAlbedo, gSpecMotion, gHandDebug}) {
+            for (RtImage image : new RtImage[]{color, gNormal, gAlbedo, gDepth, gMotion, gSpecAlbedo, gSpecMotion}) {
                 if (image != null) {
                     image.destroy();
                 }
@@ -947,7 +930,7 @@ public final class RtComposite {
             try {
                 int[] optimal = RtDlssRr.forInset(eye).queryOptimalRenderSize(insetSize, insetSize);
                 targets.inset = TraceTargets.create(ctx, optimal == null ? insetSize : optimal[0],
-                        optimal == null ? insetSize : optimal[1], false);
+                        optimal == null ? insetSize : optimal[1]);
                 int format = VK10.VK_FORMAT_R16G16B16A16_SFLOAT;
                 targets.wideColor = ctx.createStorageImage(wideW, wideH, format, "VR wide reconstruction");
                 targets.insetColor = ctx.createStorageImage(insetSize, insetSize, format, "VR inset reconstruction");
@@ -985,12 +968,7 @@ public final class RtComposite {
 
     private void ensureOutput(RtContext ctx, int width, int height) {
         boolean rrEnabled = RtDlssRr.enabled();
-        // The hand visibility debug image is only allocated while one of its views is active; a debug
-        // view toggle therefore recreates the trace targets like a foveation change does.
-        boolean handDebugActive = debugView() == 10 || debugView() == 11;
-        // Guide diagnostics visualize one rectangular projection. The hand visibility views keep the
-        // view model captured (see acceptsViewModel), but they also run without fixed foveation, so
-        // their absolute shadows are not pixel-identical to normal play.
+        // Guide diagnostics visualize one rectangular projection.
         boolean foveated = capturedView.isEye() && width >= 512 && height >= 512
                 && frameHeadView != null && debugView() == 0;
         float widePercent = CausticaConfig.Rt.Composite.FOVEATION_WIDE_PERCENT.value();
@@ -1004,7 +982,6 @@ public final class RtComposite {
                 && bloomLevels.length > 0 && exposure.ready()
                 && displayW == width && displayH == height
                 && foveated == (foveatedTargets != null)
-                && handDebugActive == (traceTargets.gHandDebug.width > 1)
                 && (!foveated || (foveatedTargets.wideColor.width == wideW
                     && foveatedTargets.wideColor.height == wideH && foveatedTargets.insetColor.width == insetSize))
                 && renderSizeRrEnabled == rrEnabled && renderSizeRrQuality == rrQuality) {
@@ -1043,7 +1020,7 @@ public final class RtComposite {
         // so radiance > 1 and wide-gamut colour survive to the display seam. displayImage stays
         // R8G8B8A8 to match the main target it is copied into
         // (vkCmdCopyImage requires texel-size-compatible formats).
-        traceTargets = TraceTargets.create(ctx, renderW, renderH, handDebugActive);
+        traceTargets = TraceTargets.create(ctx, renderW, renderH);
         displayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM, "RT display image " + width + "x" + height);
         // PQ-encoded ([0,1], ST.2084) HDR display image, written in parallel by display.comp when HDR mode is active.
         hdrDisplayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, "RT HDR display image " + width + "x" + height);
@@ -1086,7 +1063,7 @@ public final class RtComposite {
         bloomPipeline.setImages(rrOutput.view, exposure.image().view, bloomLevels);
         debugPresentPipeline.setImages(displayImage.view, traceTargets.gNormal.view, traceTargets.gAlbedo.view, traceTargets.gDepth.view,
                 traceTargets.gMotion.view, traceTargets.gSpecAlbedo.view, traceTargets.gSpecMotion.view, rrOutput.view, exposure.image().view,
-                exposure.stateBuffer(), traceTargets.gHandDebug.view);
+                exposure.stateBuffer());
     }
 
     private void destroyBloomLevels() {
@@ -1152,9 +1129,8 @@ public final class RtComposite {
                                 inset == null ? 0 : CausticaConfig.Rt.Composite.FOVEATION_COVERAGE_DEGREES.value(), reuseInset));
             }
             // flags: camera-in-water (so the path tracer starts in the water medium when the eye is
-            // submerged, fixing the air→water first-segment orientation), animated water normals, and
-            // the tracked-view-model sky ambient. Bit 1 remains unused to avoid conflicting with stale
-            // external readers.
+            // submerged, fixing the air→water first-segment orientation) and animated water normals.
+            // Bit 1 remains unused to avoid conflicting with stale external readers.
             int flags = 0;
             var level = Minecraft.getInstance().level;
             if (level != null) {
@@ -1171,11 +1147,8 @@ public final class RtComposite {
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
-            if (viewModelAmbient()) {
+            if (capturedView.isEye() && CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value()) {
                 flags |= VIEW_MODEL_AMBIENT;
-            }
-            if (debugView() == 10 || debugView() == 11) {
-                flags |= HAND_DEBUG;
             }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
@@ -1404,7 +1377,7 @@ public final class RtComposite {
         boolean reuseInset = insetJitterUv != null;
         long insetRadianceView = reuseInset ? foveatedTargets.inset.color.view : skyLut.skyViewView();
         active.bindTraceTargets(scene.tlas(), targets.views, insetRadianceView, bloomPipeline.sampler(),
-                targets.gHandDebug.view, scene.graphicsUse(), scene.waiter());
+                scene.graphicsUse(), scene.waiter());
         boolean rrDone = false;
         new WorldPushData(
                 frameInvViewProj,

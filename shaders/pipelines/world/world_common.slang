@@ -53,7 +53,7 @@ public struct WorldPush {
     public float3   camDelta;
     public uint     spp;
     public float2   jitter;
-    public uint     flags;            // bit0 submerged, bit4 waves, bit5 reuse inset, bits6/7 viewmodel, bit9 hand ambient
+    public uint     flags;            // bit0 submerged, bit4 waves, bit5 reuse inset, bits6/7 viewmodel
     public uint     maxBounces;
     // ---- Sky state. Only what the CPU alone can know: Minecraft's four eased celestial angles (the
     // 26.2 timeline drives them through a cubic-bezier ease and a datapack may replace the track, so
@@ -99,8 +99,6 @@ public struct WorldPush {
     public uint     viewModelLightTriangles;
     public uint64_t viewModelLightFootprints; // five float4 lanes per emitting quad footprint
     public uint     viewModelLightFootprintCount;
-    // Cosine-weighted sky directions each tracked-view-model diffuse hit integrates for its sky
-    // ambient. 1 keeps the cost at one visibility ray, 8 gives the denoiser the least occlusion noise.
     public uint     viewModelAmbientSamples;
 };
 
@@ -187,10 +185,6 @@ public struct Payload {
     public uint   emissionSss; // packHalf2x16(emission, sss)
     public uint   iorTransmission; // packHalf2x16(IOR, transmission factor)
     public uint   rayCone;     // incoming cone width/spread, or outgoing RGB8 on a glint hit
-    // Shadow rays only: set by an any-hit that passed the ray through a transmissive material
-    // (water, glass, translucent). The transmittance alone cannot report that: a pure white water
-    // hit tints by one, so this separates "geometry was hit" from "how much light survived".
-    public uint   transmissiveHit;
 };
 
 public static const uint PAYLOAD_SHOW_CELESTIAL = 4u;
@@ -205,6 +199,8 @@ public static const uint PAYLOAD_SKIP_TRACKED_ARM = 4096u;
 // Input: avatar-held slot to skip on a reflected ray. Output: slot of the tracked item hit.
 public static const uint PAYLOAD_HELD_SLOT_SHIFT = 13u;
 public static const uint HELD_SLOT_MASK = 3u;
+public static const uint PAYLOAD_TRACKED_ARM = 1u << 15u;
+public static const uint PAYLOAD_SKY_PROBE = 1u << 16u;
 
 public uint payloadHeldSlotFlags(uint heldSlot) {
     return (heldSlot & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;
