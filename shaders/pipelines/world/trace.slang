@@ -120,8 +120,9 @@ public uint secondaryRadianceCullMask(bool viewModelPath, bool specularView) {
     uint tracked = vrAvatar && specularView ? 0u : trackedGeometryMask();
     // The owner's body must not shade its own first-person view model in diffuse transport: the sun
     // shadow and the view-model sky ambient already exclude it, and letting diffuse GI hit the body
-    // would contradict that occlusion policy. Reflection and transmission keep it.
-    uint owner = vrAvatar && (!viewModelPath || specularView) ? CULL_CAMERA_OWNER : 0u;
+    // would contradict that occlusion policy. Reflection and transmission keep it. Outside view-model
+    // paths the owner stays visible to indirect light and GI on desktop and in VR.
+    uint owner = (!viewModelPath || (vrAvatar && specularView)) ? CULL_CAMERA_OWNER : 0u;
     return CULL_SECONDARY | tracked | owner;
 }
 

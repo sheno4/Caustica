@@ -51,10 +51,19 @@ static uint handDebugCount = 0u;
  * ({@code secondaryRadianceCullMask}), and this applies the same policy to the sky: the ambient is the
  * sky above the body, occluded by the world. A direction below the geometric hemisphere is an occluded
  * sample rather than a redraw, so the cosine distribution and the π/N weight stay untouched while a
- * normal-mapped shading normal cannot leak sky light through the surface. The visibility rays use
- * {@code CULL_SECONDARY}, which keeps the view model's own geometry out of its fill light. Returns
- * irradiance in ACEScg (cd/m²·sr) and reports, for diagnostics, the mean sky visibility over the
- * directions that passed the geometric hemisphere test and the fraction that passed it.
+ * normal-mapped shading normal cannot leak sky light through the surface.
+ *
+ * <p>The visibility rays use {@code CULL_SECONDARY}. Transparent and refractive materials are treated
+ * as occluders: their shadow transmittance is not multiplied in, because the path tracer owns their
+ * refraction and would otherwise count the sky behind them twice. Only a ray that misses the scene
+ * entirely (transmittance exactly one) contributes. Radiance is converted from BT.709 to ACEScg
+ * before it meets the ACEScg transmittance, never after. The estimate covers the atmosphere and the
+ * airglow floor; the starfield is deliberately excluded because its diffuse irradiance is negligible,
+ * so replacing a diffuse sky sample drops that (negligible) star term.
+ *
+ * <p>Returns irradiance in ACEScg (cd/m²·sr) and reports, for diagnostics, the mean unobstructed sky
+ * visibility over directions that passed the geometric hemisphere test and the fraction that passed
+ * it.
  */
 public float3 viewModelSkyAmbient(float3 origin, float3 geometricNormal, float3 normal, uint sampleCount,
                                   inout uint seed, out float skyVisibility, out float hemisphereAcceptance) {
@@ -76,17 +85,26 @@ public float3 viewModelSkyAmbient(float3 origin, float3 geometricNormal, float3 
             continue; // below the surface: the surface itself occludes this direction
         }
         accepted++;
-        // The LUT holds the atmosphere only; the airglow floor is isotropic and belongs in the
-        // ambient, while the discs are the NEE light and must not be counted again here.
-        float3 radiance = skyDomeRadiance(sky, dir, skyViewLut) + sky.airglowLuminance;
+        // The LUT holds the atmosphere only; the airglow floor is isotropic. Convert to ACEScg here,
+        // before the (also ACEScg) transmittance, so the transmittance is not double-converted.
+        float3 radiance = bt709ToAcesCg(skyDomeRadiance(sky, dir, skyViewLut) + sky.airglowLuminance);
+        if (max(radiance.r, max(radiance.g, radiance.b)) <= 0.0) {
+            continue; // black sky direction: no ray needed, contribution is zero either way
+        }
+        // Only a real miss leaves the transmittance at one. Any accepted or tinted hit — opaque,
+        // water, glass, translucent — makes it a shadowed direction for the ambient.
         float3 transmittance = visibility(CULL_SECONDARY, origin, dir, 10000.0).transmittance;
-        irradiance += radiance * transmittance;
-        visible += luminance(transmittance);
+        float minTransmittance = min(transmittance.r, min(transmittance.g, transmittance.b));
+        if (minTransmittance < 1.0 - 1.0e-4) {
+            continue;
+        }
+        irradiance += radiance;
+        visible += 1.0;
     }
     float count = float(max(sampleCount, 1u));
     hemisphereAcceptance = float(accepted) / count;
     skyVisibility = accepted > 0u ? visible / float(accepted) : 0.0;
-    return bt709ToAcesCg(irradiance) * (PI / count);
+    return irradiance * (PI / count);
 }
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
@@ -138,8 +156,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // prefix is outside this SSS quality budget.
     int indirectDepth = 0;
     // Tracked view-model sky ambient, and whether it already covers the next diffuse sample's sky.
-    // The ambient integrates the sky over the hemisphere; skipping the single GI sample that would
-    // otherwise add the sky again keeps the total energy unchanged.
+    // The ambient integrates the atmosphere and airglow over the hemisphere; skipping the single GI
+    // sample that would otherwise add the sky again keeps that energy unchanged. The starfield is not
+    // part of either term: its diffuse irradiance is negligible and is deliberately omitted.
     bool ambientCoversSky = false;
     bool ambientPending = false;
     // Debug-only: tracked-view-model direct and sky visibility, accumulated for gHandDebug.
