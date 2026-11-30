@@ -96,7 +96,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
 
         // Radiance rays accept the surface and continue to closest-hit. Shadow rays use the same material
         // model here so entity dielectrics transmit instead of becoming opaque shadow blockers.
-        bool shadowRay = (RayFlags() & RAY_FLAG_SKIP_CLOSEST_HIT_SHADER) != 0u;
+        // Sky probes skip closest-hit like shadows, but accept the same interfaces as radiance rays.
+        bool shadowRay = (RayFlags() & RAY_FLAG_SKIP_CLOSEST_HIT_SHADER) != 0u
+                && (payload.flags & PAYLOAD_SKY_PROBE) == 0u;
         if (instanceKind == ENTITY_BIT && shadowRay && materialHeader.model == MATERIAL_DIELECTRIC) {
             float3 tint709 = lerp(float3(1.0),
                     srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);

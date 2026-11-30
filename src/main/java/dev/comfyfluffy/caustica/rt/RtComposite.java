@@ -117,6 +117,7 @@ public final class RtComposite {
     private static final int VIEW_MODEL_PRESENT = 1 << 6;
     private static final int VIEW_MODEL_FOREGROUND = 1 << 7;
     private static final int VR_AVATAR_PRESENT = 1 << 8;
+    private static final int VIEW_MODEL_AMBIENT = 1 << 9;
     private static final Float2 ZERO_UV = new Float2(0f, 0f);
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
@@ -1146,6 +1147,9 @@ public final class RtComposite {
             if (waterWaves()) {
                 flags |= 0b10000; // animated water wave normals
             }
+            if (capturedView.isEye() && CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value()) {
+                flags |= VIEW_MODEL_AMBIENT;
+            }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
             // comes from the primitive; this is the fallback for a camera already inside the medium.
@@ -1421,7 +1425,8 @@ public final class RtComposite {
                 scene.viewModelLightSamples(),
                 scene.viewModelLightTriangles(),
                 scene.viewModelLightFootprints(),
-                scene.viewModelLightFootprintCount()
+                scene.viewModelLightFootprintCount(),
+                CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT_SAMPLES.value()
         ).write(push);
         pushBuf.flush(0L, WORLD_PUSH_SIZE);
         // Push the BDA ring slot's address plus the small hot subset used directly by the shaders.

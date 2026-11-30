@@ -99,6 +99,7 @@ public struct WorldPush {
     public uint     viewModelLightTriangles;
     public uint64_t viewModelLightFootprints; // five float4 lanes per emitting quad footprint
     public uint     viewModelLightFootprintCount;
+    public uint     viewModelAmbientSamples;
 };
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the
@@ -198,6 +199,8 @@ public static const uint PAYLOAD_SKIP_TRACKED_ARM = 4096u;
 // Input: avatar-held slot to skip on a reflected ray. Output: slot of the tracked item hit.
 public static const uint PAYLOAD_HELD_SLOT_SHIFT = 13u;
 public static const uint HELD_SLOT_MASK = 3u;
+public static const uint PAYLOAD_TRACKED_ARM = 1u << 15u;
+public static const uint PAYLOAD_SKY_PROBE = 1u << 16u;
 
 public uint payloadHeldSlotFlags(uint heldSlot) {
     return (heldSlot & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;

@@ -565,6 +565,11 @@ public final class CausticaConfig {
                     clampedInt("caustica.rt.maxBounces", "composite.max-bounces", 4, 2, 8);
             public static final BooleanSetting WATER_WAVES =
                     bool("caustica.rt.waterWaves", "composite.water-waves", true);
+            public static final BooleanSetting VIEW_MODEL_AMBIENT =
+                    bool("caustica.rt.viewModelAmbient", "composite.view-model-ambient", true);
+            public static final IntSetting VIEW_MODEL_AMBIENT_SAMPLES =
+                    clampedInt("caustica.rt.viewModelAmbientSamples", "composite.view-model-ambient-samples",
+                            4, 1, 8);
             // Sun/moon angular radii and the noon south tilt moved into the versioned look package
             // (look.json "sky"): they shape the sky alongside the exposure curve, the LMT and the
             // photometric anchors that were already authored there, and splitting them across two

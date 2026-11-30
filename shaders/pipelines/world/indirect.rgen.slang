@@ -36,6 +36,22 @@ import foveation;
 
 static const float GLINT_RADIANCE_SCALE = 300.0; // cd/m² at full texture intensity
 
+float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal, uint seed) {
+    uint samples = clamp(worldPush.viewModelAmbientSamples, 1u, 8u);
+    uint mask = secondaryRadianceCullMask(true, false) & ~CULL_CAMERA_OWNER;
+    float3 sum = float3(0.0);
+    for (uint i = 0u; i < samples; ++i) {
+        float radiusSample = rndf(seed);
+        float azimuthSample = (float(i) + rndf(seed)) / float(samples);
+        float3 direction = cosineDir(normal, float2(radiusSample, azimuthSample));
+        if (dot(geometricNormal, direction) > 0.0) {
+            sum += traceDiffuseSky(mask, origin, direction);
+        }
+    }
+    // With cosine-weighted sampling, the Lambertian BRDF and PDF leave only diffuse albedo.
+    return sum / float(samples);
+}
+
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
 // to colour the NEE sun/moonlight, the miss shader reads it to tint the visible discs and stars.
 public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
@@ -72,6 +88,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
+    bool handDiffuseSegment = false;
     uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
     bool sampledViewModelLights = false;
     bool hasViewModelLights = worldPush.viewModelLightTriangles > 0u || worldPush.viewModelLightFootprintCount > 0u;
@@ -90,6 +107,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (bounce != 0 || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool directView = bounce == 0;
             uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
+            if (handDiffuseSegment) mask &= ~CULL_CAMERA_OWNER;
 #ifdef CAUSTICA_ENABLE_EXT_SER
             // Keep roulette eligibility and the path cap in separate coherence groups.
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
@@ -115,9 +133,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // surface words as a full float3, so this is absolute scene units with nothing to undo. The
             // packed show-celestial flag decides whether this path segment may see the bright disc.
             float3 sky = payloadSky();
-            L += throughput * sky; // escaped to sky
+            if (!handDiffuseSegment) L += throughput * sky; // escaped to sky
             break;
         }
+        handDiffuseSegment = false;
 
         // Beer–Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
         // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
@@ -387,6 +406,19 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             }
         }
 
+        // The controller arms have a separate pose from the body. Exclude the body from the first
+        // diffuse segment off an arm, using the same visibility for its sky probes and continuation.
+        // Paths through water or other media use ordinary transport through their interfaces.
+        bool sampleHandSky = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
+                && trackedHit && (payload.flags & PAYLOAD_TRACKED_ARM) != 0u
+                && dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8
+                && medium.current.ior == 1.0 && !medium.current.water
+                && !any(medium.current.extinction > 0.0) && any(diffAlb > 0.0);
+        if (sampleHandSky) {
+            uint skySeed = seed ^ 0x6a09e667u;
+            L += throughput * diffAlb * sampleHandDiffuseSky(p, n, biasNormal, pcg(skySeed));
+        }
+
         // Preserve all local lighting at the terminal hit, but do not sample a continuation that the
         // bounce loop cannot trace.
         if (bounce >= maxBounces) {
@@ -430,6 +462,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             sampledViewModelLights = hasViewModelLights;
+            // A surface hit still contributes GI. A direct miss is already included in the sky estimate.
+            handDiffuseSegment = sampleHandSky;
         }
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.

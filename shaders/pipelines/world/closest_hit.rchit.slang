@@ -304,6 +304,7 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
         payloadSetDielectric(payload, material, entering);
         if (g.viewModel != 0u) {
             payload.flags |= PAYLOAD_VIEW_MODEL | payloadHeldSlotFlags(entityPrimHeldSlot(pr.materialId));
+            if ((pr.materialId & ENTITY_PRIM_TRACKED_ARM) != 0u) payload.flags |= PAYLOAD_TRACKED_ARM;
             if (material == MATERIAL_OPAQUE) payload.iorTransmission = packGeometricNormal(geometricNormal);
         }
         if ((pr.materialId & ENTITY_PRIM_VIEW_MODEL_LIGHT) != 0u) payload.flags |= PAYLOAD_VIEW_MODEL_LIGHT;

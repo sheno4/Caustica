@@ -12,6 +12,7 @@ public static const uint CULL_CAMERA_OWNER = 0x08u;
 public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
+public static const uint VIEW_MODEL_AMBIENT = 512u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
@@ -95,6 +96,16 @@ public uint trackedGeometryFlags(uint mask, bool directView) {
     // The avatar attachment duplicates the physically tracked item when both are in the scene.
     // Controller-rendered arms are only present on the direct camera ray.
     return PAYLOAD_SKIP_OWNER_HELD | (directView ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
+}
+
+public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
+    // Use the radiance hit records so cutouts, glass and water agree with the diffuse continuation.
+    // Only a miss evaluates the sky. A surface hit leaves the zero-initialized radiance untouched.
+    Payload sky = makeRadiancePayload(PAYLOAD_SKY_PROBE | trackedGeometryFlags(cullMask, false), 0u);
+    TraceRay(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
+            cullMask, SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
+            makeRay(origin, 0.0, direction, 10000.0), sky);
+    return unpackSky(sky);
 }
 
 public uint cameraCullMask() {

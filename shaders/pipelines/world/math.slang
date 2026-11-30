@@ -124,16 +124,20 @@ public float primaryRayConeSpread(float2 ndc, float2 size, float3 dir) {
 // Cosine-weighted hemisphere sample about n (Malley's method). For a Lambertian BRDF this is the
 // importance-sampling match: BRDF*cos/pdf = (albedo/PI)*cos / (cos/PI) = albedo, so the continuation
 // throughput is just *= albedo with no PI/cos bookkeeping left over.
-public float3 cosineDir(float3 n, inout uint s) {
-    float u1 = rndf(s);
-    float u2 = rndf(s);
-    float r = sqrt(u1);
-    float phi = 6.2831853 * u2;
+public float3 cosineDir(float3 n, float2 u) {
+    float r = sqrt(u.x);
+    float phi = 6.2831853 * u.y;
     float3 t = normalize(abs(n.x) > 0.9 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0));
     float3 b = normalize(cross(n, t));
     t = cross(b, n);
-    float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u1)));
+    float3 local = float3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u.x)));
     return normalize(local.x * t + local.y * b + local.z * n);
+}
+
+public float3 cosineDir(float3 n, inout uint s) {
+    float u1 = rndf(s);
+    float u2 = rndf(s);
+    return cosineDir(n, float2(u1, u2));
 }
 
 // Soft shadows: sample a direction within the light's SQUARE angular extent about `axis`. MC's sun/moon
