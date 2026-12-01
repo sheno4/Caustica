@@ -558,7 +558,7 @@ public final class CausticaConfig {
             public static final BooleanSetting FIRST_PERSON_PBR =
                     bool("caustica.rt.firstPersonPbr", "composite.first-person-pbr", true);
             public static final IntSetting FOVEATION_PREVIEW =
-                    clampedInt("caustica.rt.foveationPreview", "composite.foveation-preview", 0, 0, 2);
+                    clampedInt("caustica.rt.foveationPreview", "composite.foveation-preview", 0, 0, 1);
             public static final IntSetting DEBUG_VIEW = intValue("caustica.rt.debugView", "composite.debug-view", 0);
             public static final IntSetting SPP = intAtLeast("caustica.rt.spp", "composite.spp", 1, 1);
             public static final IntSetting MAX_BOUNCES =

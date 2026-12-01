@@ -86,7 +86,7 @@ position. **Wide Resolution Scale** sets both axes of the wide layer from 25%
 to 100% of the eye target. **Inset Resolution Limit** caps the center layer's
 square side at 256 to 4096 pixels, up to the eye target's shorter edge.
 **Center Coverage Angle** sets the inset's coverage from 5° to 120°.
-**Show Center Region** outlines or colors the inset.
+**Show Foveation Outline** toggles the inset outline.
 **VR Overlay Quality** controls Vivecraft's high-resolution GUI option. Fixed
 foveated rendering is enabled by default and is suspended in ray-tracing guide debug views.
 

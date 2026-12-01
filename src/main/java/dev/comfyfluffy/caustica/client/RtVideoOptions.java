@@ -105,12 +105,11 @@ public final class RtVideoOptions {
                 setting.value(), setting::set);
     }
 
-    public static OptionInstance<Integer> foveationPreview() {
+    public static OptionInstance<Boolean> foveationPreview() {
         String key = "caustica.options.rt.foveationPreview";
         IntSetting setting = CausticaConfig.Rt.Composite.FOVEATION_PREVIEW;
-        return new OptionInstance<>(key, OptionInstance.cachedConstantTooltip(Component.translatable(key + ".tooltip")),
-                (caption, value) -> Component.translatable(key + "." + value),
-                new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), setting.value(), setting::set);
+        return OptionInstance.createBoolean(key, OptionInstance.cachedConstantTooltip(Component.translatable(key + ".tooltip")),
+                setting.value() != 0, show -> setting.set(show ? 1 : 0));
     }
 
     public static OptionInstance<Boolean> vrOverlayQuality() {

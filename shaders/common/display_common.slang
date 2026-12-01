@@ -77,7 +77,7 @@ public struct DisplayPush {
     // SUM of every band, so RtComposite folds the 1/levelCount normalisation into this value: the authored
     // look-package strength then means the same thing whichever level count the resolution supports.
     public float bloomStrength;
-    public int foveationPreview;   // 0 = off, 1 = outline, 2 = fill
+    public int showFoveationOutline;
     public float4x4 eyeToInset;    // full-eye clip coordinates to the head-aligned inset
 };
 

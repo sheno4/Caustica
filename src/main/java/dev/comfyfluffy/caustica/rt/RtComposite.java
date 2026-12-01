@@ -1322,14 +1322,14 @@ public final class RtComposite {
             }
 
             boolean hdrOutput = capturedView == View.DESKTOP && CausticaConfig.Rt.Hdr.enabled();
-            int preview = foveatedTargets == null ? 0 : CausticaConfig.Rt.Composite.FOVEATION_PREVIEW.value();
+            boolean showFoveationOutline = foveatedTargets != null && CausticaConfig.Rt.Composite.FOVEATION_PREVIEW.value() != 0;
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "map RT to display");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.displayMap");
                  RtFrameStats.Scope ignoredGpu = gpuSample.stage(Stage.DISPLAY)) {
                 displayPipeline.dispatch(cmd, displayW, displayH, hdrOutput,
                         sdrToneLut.size, CausticaConfig.Rt.Tonemap.GAMMA.value(), loadedHdrLutNits,
                         true, lookLut.size, LOOK.bloom().strength() / bloomLevels.length,
-                        preview, eyeToInset);
+                        showFoveationOutline, eyeToInset);
             }
             hdrWrittenThisFrame = hdrOutput;
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // display output visible to debug composite

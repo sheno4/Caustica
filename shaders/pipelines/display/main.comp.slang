@@ -143,14 +143,13 @@ float3 tonemapHdr(float3 lookedAcesCg) {
 }
 
 float3 previewFoveation(float3 displayColor, float2 uv) {
-    if (pc.foveationPreview == 0) return displayColor;
+    if (pc.showFoveationOutline == 0) return displayColor;
 
     float2 insetUv = projectInsetUv(uv, pc.eyeToInset);
     float2 toEdge = abs(insetUv - 0.5) - 0.5;
     float distance = max(toEdge.x, toEdge.y);
     float outline = 1.0 - smoothstep(0.0015, 0.004, abs(distance));
-    float fill = pc.foveationPreview == 2 && distance <= 0.0 ? 0.33 : 0.0;
-    return lerp(displayColor, float3(0.15, 0.85, 1.0), max(outline, fill));
+    return lerp(displayColor, float3(0.15, 0.85, 1.0), outline);
 }
 
 [shader("compute")]

@@ -26,6 +26,8 @@
 
 	"caustica.options.rt.waterWaves": "动态水面",
 	"caustica.options.rt.waterWaves.tooltip": "对水面法线进行动画处理，以显示移动波浪高光。",
+	"caustica.options.rt.gamma": "伽马",
+	"caustica.options.rt.gamma.tooltip": "调整最终画面的亮度伽马。低于 1.00 会提亮暗部和中间调，保留黑白端点和颜色比例。",
 
 	"caustica.options.rt.vrHeader": "VR 渲染",
 	"caustica.options.rt.fixedFoveation": "固定注视点渲染",
@@ -36,21 +38,24 @@
 	"caustica.options.rt.foveationInsetMaxResolution.tooltip": "设置方形中心层的最大分辨率。实际边长也受单眼画面短边限制。",
 	"caustica.options.rt.foveationCoverageDegrees": "中心覆盖角度",
 	"caustica.options.rt.foveationCoverageDegrees.tooltip": "设置以头显朝向为中心的覆盖范围，水平和垂直方向使用同一个角度。",
-	"caustica.options.rt.foveationPreview": "显示注视点区域",
-	"caustica.options.rt.foveationPreview.tooltip": "固定注视点渲染开启时，标记画面的高清区域。",
-	"caustica.options.rt.foveationPreview.0": "关闭",
-	"caustica.options.rt.foveationPreview.1": "边框",
-	"caustica.options.rt.foveationPreview.2": "填充",
+	"caustica.options.rt.foveationPreview": "显示注视区边框",
+	"caustica.options.rt.foveationPreview.tooltip": "开启固定注视点渲染时，用边框标出高清区域。",
 	"caustica.options.rt.vrOverlayQuality": "叠加界面画质",
 	"caustica.options.rt.vrOverlayQuality.tooltip": "高画质会将 Vivecraft 界面的渲染分辨率加倍，使菜单和叠加界面更清晰，也会增加 GPU 开销。",
 	"caustica.options.rt.vrOverlayQuality.standard": "标准",
 	"caustica.options.rt.vrOverlayQuality.high": "高",
+	"caustica.options.rt.viewModelAmbient": "手部天空补光",
+	"caustica.options.rt.viewModelAmbient.tooltip": "让 Vivecraft 控制器手臂接收天空漫射光，同时考虑场景遮挡和水下的折射与衰减。",
+	"caustica.options.rt.viewModelAmbientSamples": "手部补光采样数",
+	"caustica.options.rt.viewModelAmbientSamples.tooltip": "每次命中手臂时采样的天空方向数。采样越多，补光越稳定，GPU 开销也越高。",
 
 	"caustica.options.rt.hdr": "HDR 输出",
 	"caustica.options.rt.hdr.tooltip": "当显示器支持时，以 HDR (ST.2084/PQ) 而不是 SDR 显示。重启游戏后生效。",
 
 	"caustica.options.rt.hdrPaperWhite": "HDR 纸白亮度",
 	"caustica.options.rt.hdrPaperWhite.tooltip": "SDR 等效场景亮度在 HDR 显示器上映射到的绝对亮度（nits）。",
+	"caustica.options.rt.hdrUiBrightness": "HDR 界面亮度",
+	"caustica.options.rt.hdrUiBrightness.tooltip": "设置 SDR 界面在 HDR 显示器上的亮度，以尼特为单位。",
 
 	"caustica.options.rt.hdrPeak": "HDR 峰值亮度",
 	"caustica.options.rt.hdrPeak.tooltip": "高光回落目标的绝对亮度（nits）。请设为显示器的 HDR 峰值亮度。",
@@ -72,5 +77,7 @@
 	"caustica.options.rt.debugView.4": "粗糙度",
 	"caustica.options.rt.debugView.5": "运动",
 	"caustica.options.rt.debugView.6": "高光",
-	"caustica.options.rt.debugView.7": "高光运动"
+	"caustica.options.rt.debugView.7": "高光运动",
+	"caustica.options.rt.debugView.8": "曝光伪彩色",
+	"caustica.options.rt.debugView.9": "测光权重"
 }
