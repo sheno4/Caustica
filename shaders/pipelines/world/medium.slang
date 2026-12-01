@@ -58,6 +58,10 @@ public Medium airMedium() {
     return m;
 }
 
+public bool isClearAir(Medium medium) {
+    return !medium.water && medium.ior == 1.0 && !any(medium.extinction > 0.0);
+}
+
 public MediumStack makeMediumStack(Medium start) {
     MediumStack s;
     s.current = start;

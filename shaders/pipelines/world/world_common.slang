@@ -200,6 +200,7 @@ public static const uint PAYLOAD_HELD_SLOT_SHIFT = 13u;
 public static const uint HELD_SLOT_MASK = 3u;
 public static const uint PAYLOAD_TRACKED_ARM = 1u << 15u;
 public static const uint PAYLOAD_SKY_PROBE = 1u << 16u;
+public static const uint PAYLOAD_SKIP_DIFFUSE_SKY = 1u << 17u;
 
 public uint payloadHeldSlotFlags(uint heldSlot) {
     return (heldSlot & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;

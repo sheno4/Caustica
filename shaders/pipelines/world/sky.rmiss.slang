@@ -106,17 +106,15 @@ void main(inout Payload payload) {
     float3 dir = normalize(WorldRayDirection());
     bool showCelestial = (payload.flags & PAYLOAD_SHOW_CELESTIAL) != 0u;
 
-    float3 color = skyDome(dir, state);
-    // Airglow plus integrated unresolved starlight: the real floor of a moonless night sky (~1e-3 cd/m²),
-    // isotropic because it is emitted by the upper atmosphere itself rather than scattered from a body.
-    // Multiple scattering is in the LUT, so this remains a flat, physically small constant.
-    color += state.airglowLuminance;
-
-    // Extinction along the view ray: stars redden and dim into the horizon on exactly the curve the sky
-    // itself follows, because it is the same LUT that produced the sky. Zero angular radius — a star is a
-    // point, so it sets at the horizon line.
-    float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
-    color += stars(dir, state, extinction);
+    float3 color = float3(0.0);
+    if ((payload.flags & PAYLOAD_SKIP_DIFFUSE_SKY) == 0u) {
+        // Airglow and unresolved starlight set the luminance floor of a moonless sky.
+        color = skyDome(dir, state) + state.airglowLuminance;
+        // Stars use the same atmospheric extinction as the sky. Their zero angular radius puts
+        // the horizon cutoff at the point's actual elevation.
+        float3 extinction = transmittanceToSpace(transmittanceLut, state.viewerRadiusKm, dir, 0.0);
+        color += stars(dir, state, extinction);
+    }
 
     if (showCelestial) {
         float2 local;

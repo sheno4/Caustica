@@ -112,6 +112,13 @@ public float3 applyWaterWaves(float3 nGeo, float2 worldXZ, float t, float footpr
     return nGeo.y >= 0.0 ? up : -up;
 }
 
+public float3 waterInterfaceNormal(float3 geometricNormal, float3 hitPos, float3 direction, float rayConeWidth) {
+    if ((worldPush.flags & 16u) == 0u) return geometricNormal;
+    float footprint = rayConeWidth / max(abs(dot(-direction, geometricNormal)), 0.2);
+    return applyWaterWaves(geometricNormal, hitPos.xz + worldPush.waterAnchor.xy,
+                           worldPush.waterParams.w, footprint);
+}
+
 // ---- Water caustics. Sunlight refracting through the waved surface converges/diverges before it
 // reaches an underwater receiver; the analytic wave field makes the true focusing factor computable
 // instead of faked with a scrolling texture. Where the shadow ray of an underwater NEE vertex crossed

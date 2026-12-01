@@ -36,16 +36,43 @@ import foveation;
 
 static const float GLINT_RADIANCE_SCALE = 300.0; // cd/m² at full texture intensity
 
-float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal, uint seed) {
+float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStack medium,
+                          float rayConeWidth, float rayConeSpread) {
+    Payload surface = traceGuideHit(mask, origin, 0.0, direction, 10000.0, rayConeWidth, rayConeSpread);
+    // A submerged sky connection must cross an actual water exit. A miss in streamed water has
+    // no known exit, and any nearer scene surface belongs to the ordinary indirect integrator.
+    if (surface.hitT < 0.0
+            || (surface.flags & PAYLOAD_MATERIAL_MASK) != MATERIAL_WATER
+            || (surface.flags & PAYLOAD_DIELECTRIC_ENTERING) != 0u) {
+        return float3(0.0);
+    }
+    float3 exitPos = origin + direction * surface.hitT;
+    float3 geometricNormal = unpackNormal(surface);
+    float exitConeWidth = max(rayConeWidth + rayConeSpread * surface.hitT, RAY_CONE_MIN_WIDTH);
+    float3 exitNormal = waterInterfaceNormal(geometricNormal, exitPos, direction, exitConeWidth);
+    float3 airDir = refract(direction, exitNormal, medium.current.ior / medium.outer.ior);
+    if (dot(airDir, geometricNormal) >= 0.0) return float3(0.0);
+
+    float fresnel = fresnelDielectric(saturate(dot(-direction, exitNormal)), medium.current.ior, medium.outer.ior);
+    airDir = normalize(airDir);
+    float3 airOrigin = offsetSurfaceOrigin(exitPos, geometricNormal, airDir, SURF_BIAS);
+    return (1.0 - fresnel) * exp(-medium.current.extinction * surface.hitT)
+            * traceDiffuseSky(mask, airOrigin, airDir);
+}
+
+float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal,
+                            MediumStack medium, float rayConeWidth, float rayConeSpread, uint seed) {
     uint samples = clamp(worldPush.viewModelAmbientSamples, 1u, 8u);
-    uint mask = secondaryRadianceCullMask(true, false) & ~CULL_CAMERA_OWNER;
+    uint mask = shadowCullMask(true);
     float3 sum = float3(0.0);
     for (uint i = 0u; i < samples; ++i) {
         float radiusSample = rndf(seed);
         float azimuthSample = (float(i) + rndf(seed)) / float(samples);
         float3 direction = cosineDir(normal, float2(radiusSample, azimuthSample));
         if (dot(geometricNormal, direction) > 0.0) {
-            sum += traceDiffuseSky(mask, origin, direction);
+            sum += medium.current.water
+                    ? sampleSubmergedSky(mask, origin, direction, medium, rayConeWidth, rayConeSpread)
+                    : traceDiffuseSky(mask, origin, direction);
         }
     }
     // With cosine-weighted sampling, the Lambertian BRDF and PDF leave only diffuse albedo.
@@ -89,6 +116,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
     bool handDiffuseSegment = false;
+    bool skipDiffuseSky = false;
     uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
     bool sampledViewModelLights = false;
     bool hasViewModelLights = worldPush.viewModelLightTriangles > 0u || worldPush.viewModelLightFootprintCount > 0u;
@@ -107,16 +135,16 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (bounce != 0 || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool directView = bounce == 0;
             uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
-            if (handDiffuseSegment) mask &= ~CULL_CAMERA_OWNER;
+            if (handDiffuseSegment || skipDiffuseSky) mask = shadowCullMask(true);
 #ifdef CAUSTICA_ENABLE_EXT_SER
             // Keep roulette eligibility and the path cap in separate coherence groups.
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
             traceRadianceReordered(mask, ro, 0.0, rd, 10000.0,
                                    showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
-                                   directView, excludedOwnerHeldSlot);
+                                   directView, excludedOwnerHeldSlot, skipDiffuseSky);
 #else
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
-                          directView, excludedOwnerHeldSlot);
+                          directView, excludedOwnerHeldSlot, skipDiffuseSky);
 #endif
         }
         excludedOwnerHeldSlot = 0u;
@@ -132,11 +160,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // world.rmiss writes sky radiance (gradient + sun/moon disc + stars) into the payload's
             // surface words as a full float3, so this is absolute scene units with nothing to undo. The
             // packed show-celestial flag decides whether this path segment may see the bright disc.
-            float3 sky = payloadSky();
-            if (!handDiffuseSegment) L += throughput * sky; // escaped to sky
+            L += throughput * payloadSky();
             break;
         }
-        handDiffuseSegment = false;
 
         // Beer–Lambert: attenuate along the segment just travelled by the medium it lay inside. Applies
         // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
@@ -150,9 +176,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         float3 hitPos = ro + rd * payload.hitT;
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
+        bool sampledSkyThroughExit = handDiffuseSegment && skipDiffuseSky && medium.current.water
+                && material == MATERIAL_WATER && !payloadDielectricEntering();
+        handDiffuseSegment = false;
+        skipDiffuseSky = false;
         uint heldSlot = payloadHeldSlot();
         bool viewModelHit = payloadViewModel();
         bool trackedHit = isTrackedViewModel(viewModelHit);
+        bool trackedArm = trackedHit && (payload.flags & PAYLOAD_TRACKED_ARM) != 0u;
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
         viewModelPath = viewModelPath || viewModelHit;
@@ -193,11 +224,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // reflections, wobbling refraction. The wave domain is world-stable: rebased hit XZ plus the
             // pushed anchor (terrain origin mod 4096) survives the per-move terrain rebase.
             float3 geometricNormal = n; // unrippled; ray origins offset along this
-            if (isWater && waterWaves) {
-                float2 waterDomain = hitPos.xz + worldPush.waterAnchor.xy;
-                float waterFootprint = rayConeWidth / max(abs(dot(-rd, geometricNormal)), 0.2);
-                n = applyWaterWaves(geometricNormal, waterDomain,
-                                    worldPush.waterParams.w, waterFootprint);
+            if (isWater) {
+                n = waterInterfaceNormal(geometricNormal, hitPos, rd, rayConeWidth);
             }
 
             // The medium this face opens into, and the one it returns to on the way out — which is what
@@ -224,6 +252,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                 if (dot(transmittedDir, transmittedDir) <= 0.0) break; // TIR with F < 1 cannot happen
                 rd = normalize(transmittedDir);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, transmitBias);
+                // The arm's sky probes already account for this single water-to-air crossing.
+                // Keep celestial discs and any scene hit along the post-exit segment.
+                skipDiffuseSky = sampledSkyThroughExit && dot(rd, geometricNormal) < 0.0;
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
                 // tint is NOT also multiplied into the throughput — that would double-count it.
                 if (entering) {
@@ -407,17 +438,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             }
         }
 
-        // The controller arms have a separate pose from the body. Exclude the body from the first
-        // diffuse segment off an arm, using the same visibility for its sky probes and continuation.
-        // Paths through water or other media use ordinary transport through their interfaces.
-        bool sampleHandSky = (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
-                && trackedHit && (payload.flags & PAYLOAD_TRACKED_ARM) != 0u
+        bool sampleHandSky = trackedArm && (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
                 && dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8
-                && medium.current.ior == 1.0 && !medium.current.water
-                && !any(medium.current.extinction > 0.0) && any(diffAlb > 0.0);
+                && (isClearAir(medium.current) || (medium.current.water && isClearAir(medium.outer)))
+                && any(diffAlb > 0.0);
         if (sampleHandSky) {
             uint skySeed = seed ^ 0x6a09e667u;
-            L += throughput * diffAlb * sampleHandDiffuseSky(p, n, biasNormal, pcg(skySeed));
+            L += throughput * diffAlb * sampleHandDiffuseSky(p, n, biasNormal, medium,
+                    rayConeWidth, max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD), pcg(skySeed));
         }
 
         // Preserve all local lighting at the terminal hit, but do not sample a continuation that the
@@ -463,8 +491,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             sampledViewModelLights = hasViewModelLights;
-            // A surface hit still contributes GI. A direct miss is already included in the sky estimate.
-            handDiffuseSegment = sampleHandSky;
+            // The controller pose is independent of the avatar pose. The first arm segment
+            // ignores the avatar even when diffuse sky sampling is disabled or the arm is submerged.
+            handDiffuseSegment = trackedArm;
+            skipDiffuseSky = sampleHandSky;
         }
 
         // Russian roulette on deeper bounces: survive with prob = max channel, rescale survivors.
