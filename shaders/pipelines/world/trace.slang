@@ -15,7 +15,6 @@ public static const uint USE_TRACKED_ARMS = 1u << 8u;
 public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
-public static const uint VIEW_MODEL_AMBIENT = 512u;
 public static const uint VR_EYE_VIEW = 1024u;
 public static const uint VR_TRACKED_ARMS_PRESENT = 2048u;
 public static const uint TERRAIN_BUCKETS = 4u;

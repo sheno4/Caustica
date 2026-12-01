@@ -98,7 +98,6 @@ public struct WorldPush {
     public uint     viewModelLightTriangles;
     public uint64_t viewModelLightFootprints; // five float4 lanes per emitting quad footprint
     public uint     viewModelLightFootprintCount;
-    public uint     viewModelAmbientSamples;
 };
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the

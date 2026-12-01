@@ -109,10 +109,9 @@ lighting, bounced light and reflections.
 Enchantment glint adds Minecraft's animated texture to the traced item surface.
 Menu hands and unsupported custom draws use the native hand pass.
 
-**Hand Sky Ambient** samples the current sky on Vivecraft controller arms. World
-geometry and tracked held items can block the sky. The owner's avatar is excluded
-from the first diffuse segment off the arms. **Hand Ambient Samples** controls
-how many sky directions are sampled per hand hit (default 4).
+Vivecraft controller arms receive diffuse sky light, including transmission
+through water. Scene geometry can block the sky. The renderer divides sky
+directions across the configured samples per pixel.
 
 ## Status
 

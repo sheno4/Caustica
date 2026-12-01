@@ -117,7 +117,6 @@ public final class RtComposite {
     private static final int VIEW_MODEL_PRESENT = 1 << 6;
     private static final int VIEW_MODEL_FOREGROUND = 1 << 7;
     private static final int VR_AVATAR_PRESENT = 1 << 8;
-    private static final int VIEW_MODEL_AMBIENT = 1 << 9;
     private static final int VR_EYE_VIEW = 1 << 10;
     private static final int VR_TRACKED_ARMS_PRESENT = 1 << 11;
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
@@ -1182,9 +1181,6 @@ public final class RtComposite {
             }
             if (capturedView.isEye()) {
                 flags |= VR_EYE_VIEW;
-                if (CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT.value()) {
-                    flags |= VIEW_MODEL_AMBIENT;
-                }
             }
 
             // Water parameters: camera-biome tint plus wrapped animation time. Per-water-body tint
@@ -1483,8 +1479,7 @@ public final class RtComposite {
                 scene.viewModelLightSamples(),
                 scene.viewModelLightTriangles(),
                 scene.viewModelLightFootprints(),
-                scene.viewModelLightFootprintCount(),
-                CausticaConfig.Rt.Composite.VIEW_MODEL_AMBIENT_SAMPLES.value()
+                scene.viewModelLightFootprintCount()
         ).write(push);
         pushBuf.flush(0L, WORLD_PUSH_SIZE);
         // Push the BDA ring slot's address plus the small hot subset used directly by the shaders.

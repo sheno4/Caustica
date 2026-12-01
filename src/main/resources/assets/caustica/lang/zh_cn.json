@@ -44,10 +44,6 @@
 	"caustica.options.rt.vrOverlayQuality.tooltip": "高画质会将 Vivecraft 界面的渲染分辨率加倍，使菜单和叠加界面更清晰，也会增加 GPU 开销。",
 	"caustica.options.rt.vrOverlayQuality.standard": "标准",
 	"caustica.options.rt.vrOverlayQuality.high": "高",
-	"caustica.options.rt.viewModelAmbient": "手部天空补光",
-	"caustica.options.rt.viewModelAmbient.tooltip": "让 Vivecraft 控制器手臂接收天空漫射光，同时考虑场景遮挡和水下的折射与衰减。",
-	"caustica.options.rt.viewModelAmbientSamples": "手部补光采样数",
-	"caustica.options.rt.viewModelAmbientSamples.tooltip": "每次命中手臂时采样的天空方向数。采样越多，补光越稳定，GPU 开销也越高。",
 
 	"caustica.options.rt.hdr": "HDR 输出",
 	"caustica.options.rt.hdr.tooltip": "当显示器支持时，以 HDR (ST.2084/PQ) 而不是 SDR 显示。重启游戏后生效。",

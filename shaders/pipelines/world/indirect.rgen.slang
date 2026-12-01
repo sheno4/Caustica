@@ -35,6 +35,7 @@ import bindings;
 import foveation;
 
 static const float GLINT_RADIANCE_SCALE = 300.0; // cd/m² at full texture intensity
+static const uint MIN_HAND_SKY_SAMPLES_PER_PIXEL = 8u;
 
 float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStack medium,
                           float rayConeWidth, float rayConeSpread) {
@@ -61,8 +62,13 @@ float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStac
 }
 
 float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal,
-                            MediumStack medium, float rayConeWidth, float rayConeSpread, uint seed) {
-    uint samples = clamp(worldPush.viewModelAmbientSamples, 1u, 8u);
+                            MediumStack medium, float rayConeWidth, float rayConeSpread,
+                            uint sampleIndex, uint seed) {
+    uint spp = max(worldPush.spp, 1u);
+    uint budget = max(MIN_HAND_SKY_SAMPLES_PER_PIXEL, spp);
+    // Split the pixel's sky directions across its path samples so raising SPP does not multiply
+    // the low-SPP sky sampling budget.
+    uint samples = budget / spp + (sampleIndex % spp < budget % spp ? 1u : 0u);
     uint mask = shadowCullMask(true) | directArmLightingMask(true);
     float3 sum = float3(0.0);
     for (uint i = 0u; i < samples; ++i) {
@@ -445,14 +451,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             }
         }
 
-        bool sampleHandSky = bounce == 0 && trackedArm && (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
+        bool sampleHandSky = bounce == 0 && trackedArm
                 && dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8
                 && (isClearAir(medium.current) || (medium.current.water && isClearAir(medium.outer)))
                 && any(diffAlb > 0.0);
         if (sampleHandSky) {
             uint skySeed = seed ^ 0x6a09e667u;
             L += throughput * diffAlb * sampleHandDiffuseSky(p, n, biasNormal, medium,
-                    rayConeWidth, max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD), pcg(skySeed));
+                    rayConeWidth, max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD), sampleIndex, pcg(skySeed));
         }
 
         // Preserve all local lighting at the terminal hit, but do not sample a continuation that the
