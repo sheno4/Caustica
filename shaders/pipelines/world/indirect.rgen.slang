@@ -63,7 +63,7 @@ float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStac
 float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal,
                             MediumStack medium, float rayConeWidth, float rayConeSpread, uint seed) {
     uint samples = clamp(worldPush.viewModelAmbientSamples, 1u, 8u);
-    uint mask = shadowCullMask(true);
+    uint mask = shadowCullMask(true) | directArmLightingMask(true);
     float3 sum = float3(0.0);
     for (uint i = 0u; i < samples; ++i) {
         float radiusSample = rndf(seed);
@@ -115,7 +115,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
-    bool handDiffuseSegment = false;
+    bool viewModelDiffuseSegment = false;
+    uint diffuseArmMask = 0u;
     bool skipDiffuseSky = false;
     uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
     bool sampledViewModelLights = false;
@@ -135,7 +136,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         if (bounce != 0 || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool directView = bounce == 0;
             uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
-            if (handDiffuseSegment || skipDiffuseSky) mask = shadowCullMask(true);
+            if (viewModelDiffuseSegment || skipDiffuseSky) mask = shadowCullMask(true);
+            mask |= diffuseArmMask;
 #ifdef CAUSTICA_ENABLE_EXT_SER
             // Keep roulette eligibility and the path cap in separate coherence groups.
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
@@ -176,9 +178,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         float3 hitPos = ro + rd * payload.hitT;
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
-        bool sampledSkyThroughExit = handDiffuseSegment && skipDiffuseSky && medium.current.water
+        bool sampledSkyThroughExit = viewModelDiffuseSegment && skipDiffuseSky && medium.current.water
                 && material == MATERIAL_WATER && !payloadDielectricEntering();
-        handDiffuseSegment = false;
+        uint incomingArmMask = diffuseArmMask;
+        viewModelDiffuseSegment = false;
+        diffuseArmMask = 0u;
         skipDiffuseSky = false;
         uint heldSlot = payloadHeldSlot();
         bool viewModelHit = payloadViewModel();
@@ -187,7 +191,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
         viewModelPath = viewModelPath || viewModelHit;
-        uint shadowMask = shadowCullMask(viewModelHit);
+        uint armLightingMask = directArmLightingMask(bounce == 0);
+        uint shadowMask = shadowCullMask(viewModelHit) | armLightingMask;
         int hitDepth = indirectDepth++;
 
         // Minecraft's glint blend adds the squared source color at the visible item surface.
@@ -255,6 +260,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                 // The arm's sky probes already account for this single water-to-air crossing.
                 // Keep celestial discs and any scene hit along the post-exit segment.
                 skipDiffuseSky = sampledSkyThroughExit && dot(rd, geometricNormal) < 0.0;
+                if (skipDiffuseSky) diffuseArmMask = incomingArmMask;
                 // Crossing into or out of the volume. Absorption is the medium's job from here, so the
                 // tint is NOT also multiplied into the throughput — that would double-count it.
                 if (entering) {
@@ -322,6 +328,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
             sampledViewModelLights = hasViewModelLights;
+            diffuseArmMask = armLightingMask;
             continue;
         }
 
@@ -438,7 +445,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             }
         }
 
-        bool sampleHandSky = trackedArm && (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
+        bool sampleHandSky = bounce == 0 && trackedArm && (worldPush.flags & VIEW_MODEL_AMBIENT) != 0u
                 && dot(n, n) >= 1.0e-8 && dot(biasNormal, biasNormal) >= 1.0e-8
                 && (isClearAir(medium.current) || (medium.current.water && isClearAir(medium.outer)))
                 && any(diffAlb > 0.0);
@@ -491,9 +498,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             sampledViewModelLights = hasViewModelLights;
-            // The controller pose is independent of the avatar pose. The first arm segment
-            // ignores the avatar even when diffuse sky sampling is disabled or the arm is submerged.
-            handDiffuseSegment = trackedArm;
+            // A controller arm or item uses its real poses for local diffuse occlusion. Keep the
+            // body model for specular paths, including reflections inside the held item.
+            viewModelDiffuseSegment = trackedHit;
+            diffuseArmMask = armLightingMask;
             skipDiffuseSky = sampleHandSky;
         }
 

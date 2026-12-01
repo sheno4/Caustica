@@ -119,6 +119,7 @@ public final class RtComposite {
     private static final int VR_AVATAR_PRESENT = 1 << 8;
     private static final int VIEW_MODEL_AMBIENT = 1 << 9;
     private static final int VR_EYE_VIEW = 1 << 10;
+    private static final int VR_TRACKED_ARMS_PRESENT = 1 << 11;
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
         return CausticaConfig.Rt.Composite.DEBUG_VIEW.value();
@@ -1233,6 +1234,7 @@ public final class RtComposite {
                 if (capturedView == View.DESKTOP) flags |= VIEW_MODEL_FOREGROUND;
             }
             if (fe.vrAvatarPresent()) flags |= VR_AVATAR_PRESENT;
+            if (fe.vrTrackedArmsPresent()) flags |= VR_TRACKED_ARMS_PRESENT;
             // Block-breaking overlay: resolves each destroy-stage RenderType's texture into the
             // SAME bindless entity-texture array (destroy_stage_N.png is a standalone Sampler0 texture,
             // not a block-atlas sprite — see ModelBakery.BREAKING_LOCATIONS/DESTROY_TYPES), so any newly

@@ -9,11 +9,15 @@ public static const uint CULL_SECONDARY = 0x01u;
 public static const uint CULL_PRIMARY = 0x02u;
 public static const uint CULL_VIEW_MODEL = 0x04u;
 public static const uint CULL_CAMERA_OWNER = 0x08u;
+public static const uint TLAS_CULL_BITS = 0xffu;
+// Traversal policy carried alongside the TLAS instance mask. Only the low byte goes to Vulkan.
+public static const uint USE_TRACKED_ARMS = 1u << 8u;
 public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
 public static const uint VIEW_MODEL_AMBIENT = 512u;
 public static const uint VR_EYE_VIEW = 1024u;
+public static const uint VR_TRACKED_ARMS_PRESENT = 2048u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
@@ -69,7 +73,7 @@ public void traceRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float
             | (skipDiffuseSky ? PAYLOAD_SKIP_DIFFUSE_SKY : 0u)
             | (showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u),
             packHalf2(float2(rayConeWidth, rayConeSpread)));
-    TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask,
+    TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask & TLAS_CULL_BITS,
             SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
             makeRay(ro, tmin, rd, tmax), payload);
 }
@@ -84,7 +88,7 @@ public Payload traceGuideHit(uint cullMask, float3 ro, float tmin, float3 rd, fl
     Payload hit = makeRadiancePayload(trackedGeometryFlags(cullMask, directView)
             | payloadHeldSlotFlags(excludedOwnerHeldSlot),
             packHalf2(float2(rayConeWidth, rayConeSpread)));
-    TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask, SBT_RADIANCE, SBT_STRIDE_BUCKET,
+    TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask & TLAS_CULL_BITS, SBT_RADIANCE, SBT_STRIDE_BUCKET,
             MISS_GUIDE, makeRay(ro, tmin, rd, tmax), hit);
     return hit;
 }
@@ -103,9 +107,15 @@ public uint trackedGeometryMask() {
 
 public uint trackedGeometryFlags(uint mask, bool directView) {
     if ((mask & CULL_VIEW_MODEL) == 0u) return 0u;
-    // The avatar attachment duplicates the physically tracked item when both are in the scene.
-    // Controller-rendered arms are only present on the direct camera ray.
+    // Direct-view lighting uses the controller pose for arm occlusion. Reflected and refracted
+    // images use the body model pose.
+    if ((mask & USE_TRACKED_ARMS) != 0u) return PAYLOAD_SKIP_OWNER_HELD | PAYLOAD_SKIP_AVATAR_ARM;
     return PAYLOAD_SKIP_OWNER_HELD | (directView ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
+}
+
+public uint directArmLightingMask(bool directSurface) {
+    return directSurface && (worldPush.flags & VR_TRACKED_ARMS_PRESENT) != 0u
+            ? USE_TRACKED_ARMS : 0u;
 }
 
 public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
@@ -113,7 +123,7 @@ public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
     // Only a miss evaluates the sky. A surface hit leaves the zero-initialized radiance untouched.
     Payload sky = makeRadiancePayload(PAYLOAD_SKY_PROBE | trackedGeometryFlags(cullMask, false), 0u);
     TraceRay(topLevelAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
-            cullMask, SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
+            cullMask & TLAS_CULL_BITS, SBT_RADIANCE, SBT_STRIDE_BUCKET, MISS_RADIANCE,
             makeRay(origin, 0.0, direction, 10000.0), sky);
     return unpackSky(sky);
 }
@@ -181,7 +191,7 @@ public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, flo
     // needs only ordinary TraceRay and no invocation-reorder capability.
     TraceRay(topLevelAS,
             RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_CLOSEST_HIT_SHADER,
-            cullMask, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,
+            cullMask & TLAS_CULL_BITS, SBT_SHADOW, SBT_STRIDE_BUCKET, MISS_GUIDE,
             makeRay(origin, RAY_TMIN, dir, tmax), shadowPayload);
     VisibilityResult result;
     result.transmittance = shadowPayload.flags == 0u

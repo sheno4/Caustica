@@ -60,6 +60,11 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             IgnoreHit();
             return;
         }
+        if ((epr.materialId & ENTITY_PRIM_AVATAR_ARM) != 0u
+                && (payload.flags & PAYLOAD_SKIP_AVATAR_ARM) != 0u) {
+            IgnoreHit();
+            return;
+        }
         if ((epr.materialId & ENTITY_PRIM_OWNER_HELD) != 0u) {
             uint excludedSlot = payloadHeldSlotFromFlags(payload.flags);
             if ((payload.flags & PAYLOAD_SKIP_OWNER_HELD) != 0u
@@ -67,8 +72,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                 IgnoreHit();
                 return;
             }
-            if ((epr.materialId & ENTITY_PRIM_OWNER_HELD_OPAQUE) != 0u) return;
         }
+        // Filtered opaque primitives use the any-hit bucket for ray selection, not alpha testing.
+        if ((epr.materialId & ENTITY_PRIM_FORCE_OPAQUE) != 0u) return;
         ConstPtr<uint> indices = ConstPtr<uint>(g.idxAddr);
         ConstPtr<float2> uvs = ConstPtr<float2>(g.uvAddr);
         uint i0 = indices[3u * pid + 0u];
