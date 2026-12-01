@@ -49,10 +49,12 @@ import dev.comfyfluffy.caustica.rt.pipeline.RtPipeline;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
@@ -195,13 +197,11 @@ public final class RtEntities {
     private CameraRenderState cameraState;
     // Particle capture: a VertexConsumer adapter that funnels MC's billboard quads into `capture` (the
     // shared entity mesh). We extract each live particle into `particleScratch`, accumulate per-vertex
-    // motion-vector displacements in `particleDisp`, and key the previous-frame center off particle
-    // identity in `particlePrev` (rebuilt each frame → prunes dead particles).
+    // motion-vector displacements in `particleDisp`, and key the previous center for this view off
+    // particle identity.
     private final RtParticleCapture particleCapture = new RtParticleCapture(capture);
     private final QuadParticleRenderState particleScratch = new QuadParticleRenderState();
     private final FloatArrayList particleDisp = new FloatArrayList();
-    private IdentityHashMap<Particle, ParticlePrev> particlePrev = new IdentityHashMap<>();
-    private IdentityHashMap<Particle, ParticlePrev> particleCur = new IdentityHashMap<>();
     private final float[] particleCenterScratch = new float[3];
 
     /** Previous frame's particle center (rebase-space) + that frame's rebase origin, for the MV diff. */
@@ -225,11 +225,9 @@ public final class RtEntities {
 
     private final FrameLists[] frameLists = new FrameLists[FRAME_LIST_RING];
 
-    // Previous frame's captured entity-local vertex positions + its interpolated world anchor, keyed by
-    // entity id. Maps are swapped/reused each frame: entries not seen this frame fall out, while visible
-    // entities keep their float[] backing to avoid steady-state allocation churn.
-    private Int2ObjectOpenHashMap<EntityPrev> prevVerts = new Int2ObjectOpenHashMap<>(entityMapCapacity());
-    private Int2ObjectOpenHashMap<EntityPrev> curVerts = new Int2ObjectOpenHashMap<>(entityMapCapacity());
+    // Camera and DLSS history are per view, so motion must reference the last capture of that same
+    // view. The BLAS cache can still be shared because it represents geometry, without temporal state.
+    private final EnumMap<View, MotionHistory> motionHistories = new EnumMap<>(View.class);
 
     // This frame's glowing entities (see GlowEntity) + the camera-relative offset (camera pos - rebase
     // origin) their positions are captured against, for RtGlowOutlineFeature's raster pass. Rebuilt every frame.
@@ -277,7 +275,34 @@ public final class RtEntities {
         double anchorX, anchorY, anchorZ;
     }
 
-    private final EntityPrev[] previousViewModels = new EntityPrev[View.values().length];
+    private static final class MotionHistory {
+        EntityPrev viewModel;
+        Int2ObjectOpenHashMap<EntityPrev> previousEntities = new Int2ObjectOpenHashMap<>(entityMapCapacity());
+        Int2ObjectOpenHashMap<EntityPrev> currentEntities = new Int2ObjectOpenHashMap<>(entityMapCapacity());
+        IdentityHashMap<Particle, ParticlePrev> previousParticles = new IdentityHashMap<>();
+        IdentityHashMap<Particle, ParticlePrev> currentParticles = new IdentityHashMap<>();
+        Long2ObjectOpenHashMap<float[]> previousBlockEntities = new Long2ObjectOpenHashMap<>();
+        Long2ObjectOpenHashMap<float[]> currentBlockEntities = new Long2ObjectOpenHashMap<>();
+
+        // Preserve the last visible capture while reusing maps and per-entity vertex storage.
+        void advance() {
+            var entities = previousEntities;
+            previousEntities = currentEntities;
+            currentEntities = entities;
+            currentEntities.clear();
+
+            var particles = previousParticles;
+            previousParticles = currentParticles;
+            currentParticles = particles;
+            currentParticles.clear();
+
+            var blockEntities = previousBlockEntities;
+            previousBlockEntities = currentBlockEntities;
+            currentBlockEntities = blockEntities;
+            currentBlockEntities.clear();
+        }
+    }
+
     private boolean warnedViewModelCapture;
     private long retainedGeometryBytes;
 
@@ -314,7 +339,7 @@ public final class RtEntities {
         int bx, by, bz;                          // block position (drives the per-frame instance transform)
         long meshHash;                           // hash of the captured mesh — rebuild only when it changes
         long lastSeen;                           // last frame this BE was in the scan window — for eviction
-        float[] prevVerts;                       // block-local verts at this build, for the per-vertex MV diff
+        float[] vertices;                        // canonical block-local vertices for motion history
         final TrackedGraphicsUse graphicsUse = new TrackedGraphicsUse();
     }
 
@@ -632,31 +657,33 @@ public final class RtEntities {
                                     View view, Consumer<SubmitNodeCollector> viewModel) {
         boolean captureWorldEntities = enabled();
         if (!captureWorldEntities && viewModel == null) {
-            previousViewModels[view.ordinal()] = null;
+            motionHistories.remove(view);
             return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
         }
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) {
+            motionHistories.remove(view);
             return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
         }
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         setCamera(camX, camY, camZ, projection, viewRotation);
 
+        MotionHistory history = motionHistories.computeIfAbsent(view, unused -> new MotionHistory());
         FrameBuild build = new FrameBuild(base, ctx.gpuExecutor());
         Vector4f viewModelBounds;
         try {
-            viewModelBounds = appendViewModel(ctx, build, view, viewModel, camX, camY, camZ,
+            viewModelBounds = appendViewModel(ctx, build, view, history, viewModel, camX, camY, camZ,
                     rbx, rby, rbz, projection, viewRotation);
             if (captureWorldEntities) {
                 try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.capture")) {
-                    captureEntities(ctx, build, mc, level, partial, rbx, rby, rbz, view);
+                    captureEntities(ctx, build, mc, level, partial, rbx, rby, rbz, view, history);
                 }
                 try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.blockEntities")) {
-                    captureBlockEntities(ctx, build, mc, level, partial, rbx, rby, rbz);
+                    captureBlockEntities(ctx, build, mc, level, partial, rbx, rby, rbz, history);
                 }
                 try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.particles")) {
-                    captureParticles(ctx, build, mc, partial, rbx, rby, rbz, projection, viewRotation);
+                    captureParticles(ctx, build, mc, partial, rbx, rby, rbz, projection, viewRotation, history);
                 }
             }
         } catch (RuntimeException | Error t) {
@@ -666,6 +693,7 @@ public final class RtEntities {
             shutdown();
             throw t;
         }
+        history.advance();
         evictStaleAccels(ctx);
         evictStaleBes(ctx);
         RtFrameStats.FRAME.count("entityRetainedGeometryBytes", retainedGeometryBytes);
@@ -687,11 +715,12 @@ public final class RtEntities {
                 build.vrAvatarPresent);
     }
 
-    private Vector4f appendViewModel(RtContext ctx, FrameBuild build, View view, Consumer<SubmitNodeCollector> submit,
+    private Vector4f appendViewModel(RtContext ctx, FrameBuild build, View view, MotionHistory history,
+                                     Consumer<SubmitNodeCollector> submit,
                                      double camX, double camY, double camZ, int rbx, int rby, int rbz,
                                      Matrix4f projection, Matrix4f viewRotation) {
-        EntityPrev previous = previousViewModels[view.ordinal()];
-        previousViewModels[view.ordinal()] = null;
+        EntityPrev previous = history.viewModel;
+        history.viewModel = null;
         if (submit == null || build.full()) return null;
         capture.reset(previous == null ? 0 : previous.size / 3);
         collector.beginViewModel(capture, view.isEye());
@@ -715,7 +744,7 @@ public final class RtEntities {
                 translationTransform((float) (camX - rbx), (float) (camY - rby), (float) (camZ - rbz)),
                 view.isEye());
         if (capture.hasGlint) build.glintSlot = RtEntityTextures.INSTANCE.glintSlot();
-        previousViewModels[view.ordinal()] = storeEntityPrev(previous, capture.verts, camX, camY, camZ);
+        history.viewModel = storeEntityPrev(previous, capture.verts, camX, camY, camZ);
         build.logicalCount++;
         return bounds;
     }
@@ -753,14 +782,13 @@ public final class RtEntities {
 
     /** Capture animated entities (mobs, items, falling blocks) with per-object motion-vector displacement. */
     private void captureEntities(RtContext ctx, FrameBuild build, Minecraft mc, ClientLevel level,
-                                 float partial, int rbx, int rby, int rbz, View view) {
+                                 float partial, int rbx, int rby, int rbz, View view, MotionHistory history) {
         EntityRenderDispatcher dispatcher = mc.getEntityRenderDispatcher();
         Entity cameraEntity = mc.getCameraEntity();
         // In first person the camera owner's own body must not block the primary camera ray, but it should
         // still appear in reflections / shadows / GI (so the player sees themselves in water as others would).
         // In F5 third person it renders fully, like any other entity.
         boolean firstPerson = view.isEye() || mc.options.getCameraType().isFirstPerson();
-        curVerts.clear();
         glowBatches.clear();
         nameTagBatches.clear();
         boolean glow = glowEnabled();
@@ -783,7 +811,7 @@ public final class RtEntities {
             float iy;
             float iz;
             int id = entity.getId();
-            EntityPrev prev = prevVerts.get(id);
+            EntityPrev prev = history.previousEntities.get(id);
             capture.reset(prev != null ? prev.size / 3 : 0);
             try {
                 EntityRenderState state;
@@ -851,7 +879,7 @@ public final class RtEntities {
             } finally {
                 RtFrameStats.FRAME.endStage("entity.capture.motion", motionStart);
             }
-            curVerts.put(id, storeEntityPrev(prev, capture.verts, ix, iy, iz));
+            history.currentEntities.put(id, storeEntityPrev(prev, capture.verts, ix, iy, iz));
             // Rigid reuse first: a pose that is a rigid transform of the entity's last-built mesh
             // re-references that AS through the instance transform — no upload, no refit.
             boolean reused;
@@ -871,9 +899,6 @@ public final class RtEntities {
             RtFrameStats.FRAME.count("entitiesCaptured", 1);
             capturedThisFrame++;
         }
-        Int2ObjectOpenHashMap<EntityPrev> oldPrev = prevVerts;
-        prevVerts = curVerts;
-        curVerts = oldPrev;
     }
 
     private static void resetPoseStack(PoseStack poseStack) {
@@ -1015,16 +1040,15 @@ public final class RtEntities {
      * rather than the public packed render state, because only the live objects carry stable identity —
      * needed to diff each particle's center against last frame for the MV. Each particle is extracted into
      * {@link #particleScratch} (its billboard quad), funneled through {@link #particleCapture} into the
-     * shared {@code capture}, and its quad center cached by identity in {@link #particlePrev}. Per-layer
+     * shared {@code capture}, and its quad center cached by identity for this view. Per-layer
      * texture slot comes from the layer's atlas (block/item/particle) via the bindless registry. One
      * {@code PARTICLE_BIT} instance with mask {@link #PARTICLE_MASK} (primary-ray only).
      */
     private void captureParticles(RtContext ctx, FrameBuild build, Minecraft mc, float partial,
-                                  int rbx, int rby, int rbz, Matrix4f projection, Matrix4f viewRotation) {
+                                  int rbx, int rby, int rbz, Matrix4f projection, Matrix4f viewRotation,
+                                  MotionHistory history) {
         int particleLimit = maxParticles();
         if (!particlesEnabled() || particleLimit == 0 || build.full()) {
-            particlePrev.clear();
-            particleCur.clear();
             return;
         }
         Camera cam = mc.gameRenderer.mainCamera();
@@ -1034,8 +1058,6 @@ public final class RtEntities {
         Map<ParticleRenderType, ParticleGroup<?>> groups =
                 ((ParticleEngineAccessor) mc.particleEngine).caustica$getParticleGroups();
         if (groups == null || groups.isEmpty()) {
-            particlePrev.clear();
-            particleCur.clear();
             return;
         }
         capture.reset();
@@ -1049,8 +1071,6 @@ public final class RtEntities {
         // which intersect the frustum.
         Frustum frustum = new Frustum(viewRotation, projection);
         frustum.prepare(camPos.x, camPos.y, camPos.z);
-        IdentityHashMap<Particle, ParticlePrev> cur = particleCur;
-        cur.clear();
         int particlesCaptured = 0;
         try {
             particleGroups:
@@ -1090,7 +1110,7 @@ public final class RtEntities {
                         capture.alphaBuckets.size(abb);
                         continue;
                     }
-                    appendParticleMv(p, particleCenterScratch, vertBefore, vertAfter, rbx, rby, rbz, cur);
+                    appendParticleMv(p, particleCenterScratch, vertBefore, vertAfter, rbx, rby, rbz, history);
                     build.logicalCount++;
                     particlesCaptured++;
                 }
@@ -1101,9 +1121,6 @@ public final class RtEntities {
             throw new RuntimeException("RT particle capture failed", t); // propagate to composite() (see entity path)
         }
         RtFrameStats.FRAME.count("particlesCaptured", particlesCaptured);
-        IdentityHashMap<Particle, ParticlePrev> oldPrev = particlePrev;
-        particlePrev = cur;
-        particleCur = oldPrev;
         if (capture.isEmpty()) {
             return;
         }
@@ -1133,8 +1150,8 @@ public final class RtEntities {
      * billboard verts share the center displacement (per-particle-rigid MV).
      */
     private void appendParticleMv(Particle p, float[] center, int vertBefore, int vertAfter,
-                                  int rbx, int rby, int rbz, IdentityHashMap<Particle, ParticlePrev> cur) {
-        ParticlePrev prev = particlePrev.remove(p);
+                                  int rbx, int rby, int rbz, MotionHistory history) {
+        ParticlePrev prev = history.previousParticles.remove(p);
         // World displacement = (curCenter − prevCenter) + (rebaseCur − rebasePrev). New particle ⇒ 0 (no MV).
         float dx = prev == null ? 0f : (center[0] - prev.cx) + (rbx - prev.rbx);
         float dy = prev == null ? 0f : (center[1] - prev.cy) + (rby - prev.rby);
@@ -1149,7 +1166,7 @@ public final class RtEntities {
             prev = new ParticlePrev();
         }
         prev.set(center[0], center[1], center[2], rbx, rby, rbz);
-        cur.put(p, prev);
+        history.currentParticles.put(p, prev);
     }
 
     /**
@@ -1159,9 +1176,10 @@ public final class RtEntities {
      * …) rebuild every frame and stay smooth. New/changed rebuilds are capped at {@link
      * #BE_BUILDS_PER_FRAME} per frame so a burst of newly loaded chunks can't stall; over-budget BEs keep
      * their last geometry / pop in over later frames. Captured block-local → placed by a translate-only
-     * instance transform; static, so the MV is 0.
+     * instance transform. Motion is computed from the last mesh emitted for this view.
      */
-    private void captureBlockEntities(RtContext ctx, FrameBuild build, Minecraft mc, ClientLevel level, float partial, int rbx, int rby, int rbz) {
+    private void captureBlockEntities(RtContext ctx, FrameBuild build, Minecraft mc, ClientLevel level,
+                                      float partial, int rbx, int rby, int rbz, MotionHistory history) {
         beBuildsThisFrame = 0;
         BlockEntityRenderDispatcher beDispatcher = mc.getBlockEntityRenderDispatcher();
         beDispatcher.prepare(cameraState.pos); // sets the camera for shouldRender / extract
@@ -1203,13 +1221,14 @@ public final class RtEntities {
             if (build.full() || build.count - firstBlockEntity >= maxBlockEntities()) {
                 break;
             }
-            updateBlockEntity(ctx, build, beDispatcher, candidate.be, partial, now, rbx, rby, rbz);
+            updateBlockEntity(ctx, build, beDispatcher, candidate.be, partial, now, rbx, rby, rbz, history);
         }
     }
 
     /** Re-mesh one block entity; rebuild its cached BLAS only if the mesh changed (budgeted); then emit it. */
     private void updateBlockEntity(RtContext ctx, FrameBuild build, BlockEntityRenderDispatcher beDispatcher,
-                                   BlockEntity be, float partial, long now, int rbx, int rby, int rbz) {
+                                   BlockEntity be, float partial, long now, int rbx, int rby, int rbz,
+                                   MotionHistory history) {
         capture.reset();
         try {
             BlockEntityRenderState state = beDispatcher.tryExtractRenderState(be, partial, null, false);
@@ -1235,20 +1254,14 @@ public final class RtEntities {
             entry.lastSeen = now;
         }
         long hash = meshHash();
-        float[] disp = null; // static unless the mesh changed this frame (chest lid / spawner animation)
         if (entry == null || entry.meshHash != hash) {
             // Geometry changed (or new BE) → rebuild, but only within this frame's budget. Over budget: keep
             // showing the previous geometry; a brand-new BE simply pops in over the next frames.
             if (beBuildsThisFrame >= beBuildsPerFrame()) {
                 if (entry != null) {
-                    emitBe(ctx, build, entry, null, rbx, rby, rbz); // over budget: keep last geometry, no MV
+                    emitBe(ctx, build, entry, key, rbx, rby, rbz, history);
                 }
                 return;
-            }
-            // Per-vertex MV from the previous build's block-local mesh (same vertex count ⇒ pairable).
-            // The BE itself doesn't move, so the world displacement is the pure local delta.
-            if (entry != null && entry.prevVerts != null && entry.prevVerts.length == capture.verts.size()) {
-                disp = buildDisp(capture.verts.elements(), capture.verts.size(), entry.prevVerts, 0f, 0f, 0f);
             }
             BeEntry rebuilt = buildBe(ctx, build, be, hash);
             rebuilt.lastSeen = now;
@@ -1258,7 +1271,7 @@ public final class RtEntities {
             beCache.put(key, rebuilt);
             entry = rebuilt;
         }
-        emitBe(ctx, build, entry, disp, rbx, rby, rbz);
+        emitBe(ctx, build, entry, key, rbx, rby, rbz, history);
     }
 
     /** Upload the already-captured BE mesh to fresh buffers and build its BLAS (block-local). */
@@ -1309,8 +1322,7 @@ public final class RtEntities {
         e.by = p.getY();
         e.bz = p.getZ();
         e.meshHash = hash;
-        // Retain this build's block-local verts so the next rebuild can diff against them for the MV.
-        e.prevVerts = java.util.Arrays.copyOf(capture.verts.elements(), capture.verts.size());
+        e.vertices = java.util.Arrays.copyOf(capture.verts.elements(), capture.verts.size());
         return e;
     }
 
@@ -1340,14 +1352,17 @@ public final class RtEntities {
     }
 
     /** Emit a cached block entity into this frame: its geometry-table entry + a TLAS instance (no GPU build). */
-    private void emitBe(RtContext ctx, FrameBuild build, BeEntry e, float[] disp, int rbx, int rby, int rbz) {
+    private void emitBe(RtContext ctx, FrameBuild build, BeEntry e, long key, int rbx, int rby, int rbz,
+                        MotionHistory history) {
         if (build.full()) {
             return;
         }
         beginBuildIfNeeded(ctx, build);
-        // disp is non-null only for a BE whose mesh changed this frame (chest lid / spawner); a static BE
-        // passes null ⇒ dispAddr 0 ⇒ no MV. The disp buffer is a per-frame transient, so a BE that stops
-        // animating reverts to MV 0 next frame.
+        // The other eye may already have built this pose. Compare emitted meshes instead of rebuilds.
+        float[] previous = history.previousBlockEntities.get(key);
+        float[] disp = previous != null && previous != e.vertices && previous.length == e.vertices.length
+                ? buildDisp(e.vertices, e.vertices.length, previous, 0f, 0f, 0f) : null;
+        history.currentBlockEntities.put(key, e.vertices);
         long dispAddr = uploadDisp(ctx, build, disp);
         writeTableEntry(build, e.primAddr, e.indexAddr, e.uvAddr, dispAddr, 0f, 0f, 0f, e.bucketTris, false);
         // Block-local mesh placed by a translate-only instance transform (blockPos − rebase), like terrain.
@@ -2061,9 +2076,14 @@ public final class RtEntities {
         tableCapacity = requiredCapacity;
     }
 
+    /** Clear motion history when camera and reconstruction history are invalidated. */
+    public void resetMotionHistory() {
+        motionHistories.clear();
+    }
+
     /** Free the geometry-table ring and entity resources (teardown; caller has idled the device). */
     public void shutdown() {
-        java.util.Arrays.fill(previousViewModels, null);
+        resetMotionHistory();
         for (FrameLists lists : frameLists) {
             lists.releaseDeferred();
             lists.destroyPersistent();
@@ -2089,10 +2109,6 @@ public final class RtEntities {
             tableRing = null;
             tableCapacity = 0;
         }
-        prevVerts.clear();
-        curVerts.clear();
-        particlePrev.clear();
-        particleCur.clear();
         particleDisp.clear();
         glowBatches.clear();
         nameTagBatches.clear();

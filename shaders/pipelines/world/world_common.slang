@@ -89,7 +89,6 @@ public struct WorldPush {
     // exactly and this cannot change the image. 1.0 disables it.
     public float    preExposure;
     public float4x4 wideToInset;
-    public float2   insetJitterUv;
     public float4   viewModelBounds;  // desktop foreground bounds in jitter-free NDC, xy min and zw max
     public uint     glintSlot;        // bindless vanilla glint texture, 0 when absent
     public float    glintStrength;

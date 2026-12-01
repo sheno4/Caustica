@@ -67,11 +67,24 @@ public SpecSurface makeSpecSurface(float3 camRel, float3 normal, float3 motionPr
                             float roughness, float3 albedo) {
     return makeSpecSurface(camRel, normal, normal, normal, motionPrev, roughness, albedo);
 }
-// angle can land behind the eye even though the reflector itself is comfortably in view.
-public float2 projectPrevNdc(float3 worldPos, out bool valid) {
-    float4 clip = mul(worldPush.prevViewProj, float4(worldPos - worldPush.camOffset + worldPush.camDelta, 1.0));
-    valid = clip.w > 0.0;
-    return valid ? clip.xy / clip.w : float2(0.0, 0.0);
+// Points without a previous projection have no history at the current pixel. Use a finite motion
+// vector that sends the history lookup outside the previous viewport.
+float2 invalidHistoryMotion(float2 size) {
+    return float2(-min(1.5 * size.x, HALF_MAX), 0.0);
+}
+
+float2 historyMotion(float4 previousClip, float2 currentNdc, float2 size) {
+    if (previousClip.w <= 0.0 || !all(isfinite(previousClip.xyw))) {
+        return invalidHistoryMotion(size);
+    }
+    float2 deltaNdc = previousClip.xy / previousClip.w - currentNdc;
+    if (!all(isfinite(deltaNdc))) {
+        return invalidHistoryMotion(size);
+    }
+    // Valid on-screen motion spans at most two NDC units. Limit extreme projections near the
+    // previous eye plane while keeping their history lookup well outside the viewport.
+    float2 motion = clamp(deltaNdc, float2(-3.0), float2(3.0)) * (0.5 * size);
+    return clamp(motion, float2(-HALF_MAX), float2(HALF_MAX));
 }
 
 // Previous-frame screen position of a planar reflection. The reflected image of a world point P seen
@@ -81,13 +94,14 @@ public float2 projectPrevNdc(float3 worldPos, out bool valid) {
 // explodes at grazing angles and produces non-zero MV in a static scene. Mirroring is division-free, so
 // static MV is bit-exact zero at any incidence. The reflector is assumed static (terrain / water);
 // reflectedMotionPrev carries the reflected content's own displacement.
-public float2 previousReflectionNdc(float3 surfacePos, float3 surfaceNormal, float3 surfaceMotionPrev,
-                             float3 reflectedWorldPos, float3 reflectedMotionPrev, out bool valid) {
+float4 previousReflectionClip(float3 surfacePos, float3 surfaceNormal, float3 surfaceMotionPrev,
+                             float3 reflectedWorldPos, float3 reflectedMotionPrev) {
     float3 n = normalize(surfaceNormal); // mirror(P) is orientation-independent, so no viewer flip needed
     float3 previousSurfacePos = surfacePos - surfaceMotionPrev;
     float3 prevHit = reflectedWorldPos - reflectedMotionPrev;
     float3 mirroredHit = prevHit - 2.0 * n * dot(prevHit - previousSurfacePos, n);
-    return projectPrevNdc(mirroredHit, valid);
+    return mul(worldPush.prevViewProj,
+               float4(mirroredHit - worldPush.camOffset + worldPush.camDelta, 1.0));
 }
 
 // Reflection guides remain owned by the physical foreground interface even when transmission later
@@ -141,9 +155,7 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
         if (primaryVrWater) {
             // Infinite reflected sky has rotation but no translational parallax.
             float4 previousClip = mul(worldPush.prevViewProj, float4(primaryDir, 0.0));
-            return previousClip.w > 0.0
-                    ? (previousClip.xy / previousClip.w - currentNdc) * 0.5 * size
-                    : float2(0.0);
+            return historyMotion(previousClip, currentNdc, size);
         }
         reflectedHit = surfacePos + specDir * 1.0e6;
         reflectedMotionPrev = float3(0.0, 0.0, 0.0);
@@ -152,11 +164,10 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
     // rotating the whole virtual image by its phase delta makes distant reflections slide.
     float3 previousN = !primaryVrWater && length(surface.previousNormal) >= 0.5
             ? normalize(surface.previousNormal) : n;
-    bool prevValid;
-    float2 prevNdc = previousReflectionNdc(
+    float4 previousClip = previousReflectionClip(
             surfacePos, previousN, surface.motionPrev,
-            reflectedHit, reflectedMotionPrev, prevValid);
-    return prevValid ? (prevNdc - currentNdc) * 0.5 * size : float2(0.0, 0.0);
+            reflectedHit, reflectedMotionPrev);
+    return historyMotion(previousClip, currentNdc, size);
 }
 
 public void setTransmissionGuide(float3 hitCamRel, float3 motionPrev, float3 normal,
@@ -274,23 +285,15 @@ public void writeGuides(int2 pix, float3 primaryDir, float2 jndc, float2 size,
     // displacement; subtracting gv_motionObjDisp de-cameras the MV.
     float4 prevClip = mul(worldPush.prevViewProj,
             float4(gv_hitCamRel + worldPush.camDelta - gv_motionObjDisp, 1.0));
-    float2 curNdc = jndc; // primary hit's current screen position is exactly the jittered ray ndc
     // Transmitted content is its own feature: compare its previous and current projections rather than
     // subtracting the primary interface's jittered NDC.
-    float4 curClipMotion = gv_motionUseRefracted
-            ? mul(worldPush.curViewProj, float4(gv_hitCamRel, 1.0))
-            : float4(0.0, 0.0, 0.0, 1.0); // unused; keeps the guard below uniform
-    // Guard both perspective divides the way the depth above does. A guide point can land behind either
-    // camera — most easily a transmitted destination seen at a grazing angle, or one that leaves the
-    // frustum as the camera turns — and w at or below zero turns the divide into an arbitrarily large
-    // vector that DLSS-RR reprojects with. No valid previous position exists in that case, so report no
-    // motion and let RR fall back instead of handing it garbage.
     float2 motion;
-    if (prevClip.w > 0.0 && (!gv_motionUseRefracted || curClipMotion.w > 0.0)) {
-        if (gv_motionUseRefracted) curNdc = curClipMotion.xy / curClipMotion.w;
-        motion = (prevClip.xy / prevClip.w - curNdc) * 0.5 * size;
+    if (!gv_motionUseRefracted) {
+        motion = historyMotion(prevClip, jndc, size);
+    } else if (curClip.w > 0.0 && all(isfinite(curClip.xyw))) {
+        motion = historyMotion(prevClip, curClip.xy / curClip.w, size);
     } else {
-        motion = float2(0.0, 0.0);
+        motion = invalidHistoryMotion(size);
     }
 
     // Guide buffers: first-hit or coherently replaced attributes consumed by the denoiser/DLSS-RR.

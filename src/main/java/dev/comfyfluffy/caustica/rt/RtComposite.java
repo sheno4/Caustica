@@ -119,7 +119,6 @@ public final class RtComposite {
     private static final int VR_AVATAR_PRESENT = 1 << 8;
     private static final int VIEW_MODEL_AMBIENT = 1 << 9;
     private static final int VR_EYE_VIEW = 1 << 10;
-    private static final Float2 ZERO_UV = new Float2(0f, 0f);
     private static final Float4 ZERO_FLOAT4 = new Float4(0f, 0f, 0f, 0f);
     private static int debugView() {
         return CausticaConfig.Rt.Composite.DEBUG_VIEW.value();
@@ -258,7 +257,7 @@ public final class RtComposite {
     // What ensureOutput last sized the render/guide images for, so a quality change (or RR being
     // toggled) at a fixed window size is noticed even though displayW/displayH didn't change.
     private boolean renderSizeRrEnabled;
-    private int renderSizeRrQuality = Integer.MIN_VALUE;
+    private RtDlssRr.Configuration renderRrConfiguration;
 
     // Motion-vector reprojection state: the previous frame's camera-relative view-projection and
     // camera position, read into the push constant each frame then advanced at frame end.
@@ -275,7 +274,8 @@ public final class RtComposite {
     private View capturedView = View.DESKTOP;
     private Object temporalLevel;
     private boolean temporalVr;
-    private long vrWaterFrame = -1;
+    private long vrStereoFrame = -1;
+    private int vrRenderedEyes;
     private float vrWaterTime;
 
     private static final class MotionHistory {
@@ -298,7 +298,6 @@ public final class RtComposite {
     }
 
     private void resetTemporalHistory() {
-        vrWaterFrame = -1;
         for (MotionHistory history : new MotionHistory[]{desktopMotion, leftMotion, rightMotion}) {
             history.valid = false;
             history.insetValid = false;
@@ -306,6 +305,7 @@ public final class RtComposite {
         }
         CausticaJitter.resetAll();
         RtDlssRr.resetHistories();
+        RtEntities.INSTANCE.resetMotionHistory();
     }
     private long atlasSampler;
     private boolean failed;
@@ -545,6 +545,7 @@ public final class RtComposite {
     public void resetExposureHistory() {
         exposure.requestReset();
         resetTemporalHistory();
+        RtDlssRr.retryFailed();
     }
 
     /**
@@ -609,8 +610,10 @@ public final class RtComposite {
         if (temporalLevel != level || temporalVr != view.isEye()) {
             temporalLevel = level;
             temporalVr = view.isEye();
+            vrRenderedEyes = 0;
             resetTemporalHistory();
             exposure.requestReset();
+            RtDlssRr.retryFailed();
         }
         frameCounter++; // global frame serial used by remaining per-frame/entity rings and diagnostics
         VulkanDiagnostics.setInFlight("graphics-latest", "frame=" + frameCounter + " size=" + width + "x" + height);
@@ -927,12 +930,12 @@ public final class RtComposite {
         private RtImage insetColor;
         private RtFoveatedMerge merge;
         private int coverageDegrees;
+        private boolean reuseInset;
 
-        static FoveatedTargets create(RtContext ctx, View eye, RtImage merged, int wideW, int wideH,
-                                      int insetSize, long sampler) {
+        static FoveatedTargets create(RtContext ctx, RtImage merged, int wideW, int wideH,
+                                      int insetSize, int[] optimal, long sampler) {
             var targets = new FoveatedTargets();
             try {
-                int[] optimal = RtDlssRr.forInset(eye).queryOptimalRenderSize(insetSize, insetSize);
                 targets.inset = TraceTargets.create(ctx, optimal == null ? insetSize : optimal[0],
                         optimal == null ? insetSize : optimal[1]);
                 int format = VK10.VK_FORMAT_R16G16B16A16_SFLOAT;
@@ -971,7 +974,12 @@ public final class RtComposite {
     }
 
     private void ensureOutput(RtContext ctx, int width, int height) {
-        boolean rrEnabled = RtDlssRr.enabled();
+        RtDlssRr.Configuration rrConfiguration = RtDlssRr.updateConfiguration();
+        RtDlssRr wideRr = RtDlssRr.forView(capturedView);
+        boolean rrEnabled = wideRr.canReconstruct();
+        boolean hdrOutput = capturedView == View.DESKTOP && CausticaConfig.Rt.Hdr.enabled();
+        int hdrWidth = hdrOutput ? width : 1;
+        int hdrHeight = hdrOutput ? height : 1;
         // Guide diagnostics visualize one rectangular projection.
         boolean foveated = capturedView.isEye() && width >= 512 && height >= 512
                 && frameHeadView != null && debugView() == 0;
@@ -980,15 +988,19 @@ public final class RtComposite {
         int wideH = foveated ? VrFoveation.wideResolution(height, widePercent) : height;
         int insetSize = foveated ? VrFoveation.insetResolution(width, height,
                 CausticaConfig.Rt.Composite.FOVEATION_INSET_MAX_RESOLUTION.value()) : 0;
-        int rrQuality = rrEnabled ? RtDlssRr.quality() : Integer.MIN_VALUE;
         if (traceTargets != null && pathContinuations != null
                 && displayImage != null && hdrDisplayImage != null && rrOutput != null
                 && bloomLevels.length > 0 && exposure.ready()
                 && displayW == width && displayH == height
+                && hdrDisplayImage.width == hdrWidth && hdrDisplayImage.height == hdrHeight
                 && foveated == (foveatedTargets != null)
                 && (!foveated || (foveatedTargets.wideColor.width == wideW
                     && foveatedTargets.wideColor.height == wideH && foveatedTargets.insetColor.width == insetSize))
-                && renderSizeRrEnabled == rrEnabled && renderSizeRrQuality == rrQuality) {
+                && rrConfiguration.equals(renderRrConfiguration)
+                && (!rrEnabled || renderSizeRrEnabled)) {
+            // An RR failure can spatially reconstruct the existing trace sizes. Resizing immediately
+            // to full trace resolution would make VR fallback considerably more expensive.
+            renderSizeRrEnabled = rrEnabled;
             return;
         }
         ctx.waitIdle(); // resize is rare; no in-flight frame may use the old image/descriptor
@@ -1014,11 +1026,18 @@ public final class RtComposite {
         // With RR on, ask NGX what render resolution its chosen quality mode actually expects rather
         // than assuming a fixed ratio: different quality modes (and driver versions) use different
         // ratios, and DLSSD's own optimal-settings query is the source of truth for what it will accept.
-        int[] optimal = rrEnabled ? RtDlssRr.forView(capturedView).queryOptimalRenderSize(wideW, wideH) : null;
+        int[] optimal = rrEnabled ? wideRr.queryOptimalRenderSize(wideW, wideH) : null;
+        int[] insetOptimal = foveated && optimal != null
+                ? RtDlssRr.forInset(capturedView).queryOptimalRenderSize(insetSize, insetSize) : null;
+        rrEnabled = optimal != null && (!foveated || insetOptimal != null);
+        if (!rrEnabled) {
+            optimal = null;
+            insetOptimal = null;
+        }
         renderW = optimal != null ? optimal[0] : wideW;
         renderH = optimal != null ? optimal[1] : wideH;
         renderSizeRrEnabled = rrEnabled;
-        renderSizeRrQuality = rrQuality;
+        renderRrConfiguration = rrConfiguration;
 
         // RT traces and DLSS-RR reconstruct scene-linear ACEScg in an HDR R16G16B16A16_SFLOAT target,
         // so radiance > 1 and wide-gamut colour survive to the display seam. displayImage stays
@@ -1026,8 +1045,9 @@ public final class RtComposite {
         // (vkCmdCopyImage requires texel-size-compatible formats).
         traceTargets = TraceTargets.create(ctx, renderW, renderH);
         displayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R8G8B8A8_UNORM, "RT display image " + width + "x" + height);
-        // PQ-encoded ([0,1], ST.2084) HDR display image, written in parallel by display.comp when HDR mode is active.
-        hdrDisplayImage = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, "RT HDR display image " + width + "x" + height);
+        // SDR needs a valid descriptor but never writes the HDR target.
+        hdrDisplayImage = ctx.createStorageImage(hdrWidth, hdrHeight, VK10.VK_FORMAT_R16G16B16A16_SFLOAT,
+                "RT HDR display image " + hdrWidth + "x" + hdrHeight);
         // Bloom pyramid. Level 0 is half display resolution (the prefilter's 13-tap already covers a 5x5
         // display-pixel footprint, so nothing is lost by starting there); each further level halves again
         // until the look package's level count or the smallest useful size is reached.
@@ -1046,8 +1066,8 @@ public final class RtComposite {
         rrOutput = ctx.createStorageImage(width, height, VK10.VK_FORMAT_R16G16B16A16_SFLOAT, "DLSS-RR output " + width + "x" + height);
         long continuationPixels = (long) renderW * renderH;
         if (foveated) {
-            foveatedTargets = FoveatedTargets.create(ctx, capturedView, rrOutput, wideW, wideH,
-                    insetSize, bloomPipeline.sampler());
+            foveatedTargets = FoveatedTargets.create(ctx, rrOutput, wideW, wideH,
+                    insetSize, insetOptimal, bloomPipeline.sampler());
             CausticaMod.LOGGER.info("VR fixed foveation: wide {}x{} from trace {}x{}, inset {}x{} from trace {}x{}, eye {}x{}",
                     wideW, wideH, renderW, renderH, insetSize, insetSize,
                     foveatedTargets.inset.color.width, foveatedTargets.inset.color.height, width, height);
@@ -1114,7 +1134,15 @@ public final class RtComposite {
         RtGpuExecutor.GraphicsUseWaiter graphicsUseWaiter = gpuExecutor.graphicsUseWaiter();
         // Reuse a completed readback slot, then latch one pre-exposure value for both raygen and resolve.
         // This belongs after the timeline snapshot and before any world push data is written.
-        exposure.beginFrame(graphicsUseWaiter);
+        int eyeBit = capturedView == View.LEFT ? 1 : capturedView == View.RIGHT ? 2 : 0;
+        long stereoFrame = eyeBit == 0 ? -1 : VivecraftCompat.stereoFrameIndex();
+        boolean newStereoFrame = eyeBit != 0 && (vrRenderedEyes == 0
+                || (stereoFrame >= 0 ? stereoFrame != vrStereoFrame : (vrRenderedEyes & eyeBit) != 0));
+        boolean meterExposure = eyeBit == 0 || newStereoFrame;
+        if (meterExposure) {
+            // Both eyes consume the same latched pre-exposure and the same resolved display scale.
+            exposure.beginFrame(graphicsUseWaiter);
+        }
         pendingGraphicsUse = graphicsUse;
         RtEntities.FrameEntities frameEntities = null;
         VkCommandBuffer cmd = encoder.allocateAndBeginTransientCommandBuffer();
@@ -1167,14 +1195,12 @@ public final class RtComposite {
                 wtg = ((wc >> 8) & 0xFF) / 255f;
                 wtb = (wc & 0xFF) / 255f;
             }
-            long stereoFrame = capturedView.isEye() ? VivecraftCompat.stereoFrameIndex() : -1;
             float waterWaveTime;
-            if (stereoFrame >= 0 && stereoFrame == vrWaterFrame) {
+            if (eyeBit != 0 && !newStereoFrame) {
                 waterWaveTime = vrWaterTime;
             } else {
                 waterWaveTime = (float) (System.nanoTime() / 1.0e9 % 3600.0);
-                vrWaterFrame = stereoFrame;
-                vrWaterTime = waterWaveTime;
+                if (eyeBit != 0) vrWaterTime = waterWaveTime;
             }
             float waterWaveDelta = waterWaveTime - history.waveTime;
             // A first frame, long pause, or one-hour phase wrap has no adjacent wave frame to reproject.
@@ -1242,15 +1268,23 @@ public final class RtComposite {
                     fe.glintSlot(), fe.viewModelLightGeom(), fe.viewModelLightPositions(),
                     fe.viewModelLightSamples(), fe.viewModelLightTriangles(), fe.viewModelLightFootprints(),
                     fe.viewModelLightFootprintCount());
-            Float2 insetJitterUv = null;
-            if (foveatedTargets != null) {
-                insetJitterUv = recordFoveatedInset(ctx, cmd, stack, active, scene, history, gpuSample);
-            }
+            boolean insetReconstructed = foveatedTargets != null
+                    && recordFoveatedInset(ctx, cmd, stack, active, scene, history, reuseInset, gpuSample);
             RtImage wide = foveatedTargets == null ? rrOutput : foveatedTargets.wideColor;
-            recordTraceLayer(ctx, cmd, stack, active, scene, traceTargets, wide,
+            boolean wideReconstructed = recordTraceLayer(ctx, cmd, stack, active, scene, traceTargets, wide,
                     frameProjection, frameViewRotation, mvCurProjView, mvPushMatrix,
-                    false, reuseInset ? insetJitterUv : null, gpuSample);
+                    false, reuseInset, gpuSample);
             if (foveatedTargets != null) {
+                if (insetReconstructed && !wideReconstructed) {
+                    // Wide can fail after Inset succeeded. Use spatial reconstruction for both
+                    // layers in this eye and refresh any Wide samples borrowed from Inset.
+                    recordFoveatedInset(ctx, cmd, stack, active, scene, history, reuseInset, RtGpuFrameStats.Sample.DISABLED);
+                    if (reuseInset) {
+                        recordTraceLayer(ctx, cmd, stack, active, scene, traceTargets, wide,
+                                frameProjection, frameViewRotation, mvCurProjView, mvPushMatrix,
+                                false, true, RtGpuFrameStats.Sample.DISABLED);
+                    }
+                }
                 try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("frame.foveatedMerge");
                      RtFrameStats.Scope ignoredGpu = gpuSample.stage(Stage.MERGE)) {
                     foveatedTargets.merge.record(cmd, stack, displayW, displayH, eyeToInset);
@@ -1268,8 +1302,10 @@ public final class RtComposite {
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "exposure");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.exposure");
                  RtFrameStats.Scope ignoredGpu = gpuSample.stage(Stage.EXPOSURE)) {
-                exposure.record(ctx, cmd, stack, rrOutput, traceTargets.gDepth, traceTargets.gAlbedo);
-                exposure.recordStateReadback(cmd, stack);
+                if (meterExposure) {
+                    exposure.record(ctx, cmd, stack, rrOutput, traceTargets.gDepth, traceTargets.gAlbedo);
+                    exposure.recordStateReadback(cmd, stack);
+                }
             }
             VulkanCommandEncoder.memoryBarrier(cmd, stack); // exposure image visible to the display mapper
 
@@ -1323,6 +1359,11 @@ public final class RtComposite {
             throw new IllegalStateException("vkEndCommandBuffer(rt composite) failed");
         }
         encoder.execute(cmd); // deferred into the frame's submission — correct for per-frame work
+        if (eyeBit != 0) {
+            if (newStereoFrame) vrRenderedEyes = 0;
+            vrStereoFrame = stereoFrame;
+            vrRenderedEyes |= eyeBit;
+        }
         viewModelRendered = frameEntities != null && frameEntities.viewModelBounds() != null;
         gpuSample.submitted(graphicsUse);
         // Do not attach a merely reserved token: failed recording may never signal it. Once execute succeeds,
@@ -1338,33 +1379,34 @@ public final class RtComposite {
                               long viewModelLightPositions, long viewModelLightSamples, int viewModelLightTriangles,
                               long viewModelLightFootprints, int viewModelLightFootprintCount) {}
 
-    private Float2 recordFoveatedInset(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, RtPipeline active,
-                                      TraceScene scene, MotionHistory history, RtGpuFrameStats.Sample gpuSample) {
+    private boolean recordFoveatedInset(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, RtPipeline active,
+                                     TraceScene scene, MotionHistory history, boolean reuseInset, RtGpuFrameStats.Sample gpuSample) {
         int coverageDegrees = CausticaConfig.Rt.Composite.FOVEATION_COVERAGE_DEGREES.value();
-        if (foveatedTargets.coverageDegrees != coverageDegrees) {
+        if (foveatedTargets.coverageDegrees != coverageDegrees || foveatedTargets.reuseInset != reuseInset) {
             leftMotion.insetValid = false;
             rightMotion.insetValid = false;
-            RtDlssRr.resetInsetHistories();
+            RtDlssRr.resetStereoHistories();
             foveatedTargets.coverageDegrees = coverageDegrees;
+            foveatedTargets.reuseInset = reuseInset;
             CausticaMod.LOGGER.info("VR foveation inset: {} degrees, {} pixels/degree at center",
                     coverageDegrees, VrFoveation.pixelsPerDegree(foveatedTargets.insetColor.width, coverageDegrees));
         }
         Matrix4f insetProjection = VrFoveation.insetProjection(frameProjection, coverageDegrees);
         Matrix4f insetViewProjection = insetProjection.mul(frameHeadView, new Matrix4f());
         // The two eyes retain their own origins. Only the angular window uses the headset's rotation.
-        Float2 jitterUv = recordTraceLayer(ctx, cmd, stack, active, scene, foveatedTargets.inset, foveatedTargets.insetColor,
+        boolean reconstructed = recordTraceLayer(ctx, cmd, stack, active, scene, foveatedTargets.inset, foveatedTargets.insetColor,
                 insetProjection, frameHeadView, insetViewProjection,
-                history.insetValid ? history.insetProjection : insetViewProjection, true, null, gpuSample);
+                history.insetValid ? history.insetProjection : insetViewProjection, true, false, gpuSample);
         history.insetProjection.set(insetViewProjection);
         history.insetValid = true;
         VrFoveation.eyeToInset(mvCurProjView, insetViewProjection, eyeToInset);
-        return jitterUv;
+        return reconstructed;
     }
 
-    private Float2 recordTraceLayer(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, RtPipeline active, TraceScene scene,
+    private boolean recordTraceLayer(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, RtPipeline active, TraceScene scene,
                                   TraceTargets targets, RtImage reconstructed, Matrix4f projection, Matrix4fc viewRotation,
                                   Matrix4f viewProj, Matrix4f previousViewProj, boolean inset,
-                                  Float2 insetJitterUv, RtGpuFrameStats.Sample gpuSample) {
+                                  boolean reuseInset, RtGpuFrameStats.Sample gpuSample) {
         RtTerrain terrain = scene.terrain();
         SkyPush sky = scene.sky();
         Float4 waterParams = scene.waterParams();
@@ -1373,7 +1415,8 @@ public final class RtComposite {
         int traceW = targets.color.width;
         int traceH = targets.color.height;
         RtDlssRr rr = inset ? RtDlssRr.forInset(capturedView) : RtDlssRr.forView(capturedView);
-        boolean rrPath = RtDlssRr.enabled();
+        boolean rrPath = renderSizeRrEnabled
+                && rr.ensureFeature(cmd.address(), traceW, traceH, reconstructed.width, reconstructed.height);
         float jitterX = 0f;
         float jitterY = 0f;
         if (rrPath) {
@@ -1389,7 +1432,6 @@ public final class RtComposite {
         RtBuffer pushBuf = slot.buffer;
         ByteBuffer push = MemoryUtil.memByteBuffer(pushBuf.mapped, WORLD_PUSH_SIZE);
         frameInvViewProj.set(viewProj).invert();
-        boolean reuseInset = insetJitterUv != null;
         long insetRadianceView = reuseInset ? foveatedTargets.inset.color.view : skyLut.skyViewView();
         active.bindTraceTargets(scene.tlas(), targets.views, insetRadianceView, bloomPipeline.sampler(),
                 scene.graphicsUse(), scene.waiter());
@@ -1431,7 +1473,6 @@ public final class RtComposite {
                 // from the same RtExposure accessor), or the two stop cancelling.
                 exposure.preExposure(),
                 eyeToInset,
-                reuseInset ? insetJitterUv : ZERO_UV,
                 scene.viewModelBounds(),
                 scene.glintSlot(),
                 scene.glintSlot() == 0 ? 0f : Minecraft.getInstance().options.glintStrength().get().floatValue(),
@@ -1481,7 +1522,7 @@ public final class RtComposite {
         VulkanCommandEncoder.memoryBarrier(cmd, stack); // RT writes visible to DLSS reads
         // DLSS-RR denoise + upscale. The RT pass wrote noisy color (render res) + guides;
         // RR reads them and writes the display-res denoised result straight into reconstructed.
-        if (rrPath && rr.ensureFeature(cmd.address(), traceW, traceH, reconstructed.width, reconstructed.height)) {
+        if (rrPath) {
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "DLSS-RR evaluate");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.dlssRr");
                  RtFrameStats.Scope ignoredGpu = gpuSample.stage(inset ? Stage.INSET_RR : Stage.WIDE_RR)) {
@@ -1496,6 +1537,12 @@ public final class RtComposite {
         // downstream debug pass always have a valid display-res scene image. With RR off
         // render == display, so this is a 1:1 copy.
         if (!rrDone) {
+            // Failed evaluation already disables RR for the view. Retrace this layer at pixel
+            // centres before presenting a spatial fallback.
+            if (jitterX != 0f || jitterY != 0f) {
+                return recordTraceLayer(ctx, cmd, stack, active, scene, targets, reconstructed, projection,
+                        viewRotation, viewProj, previousViewProj, inset, reuseInset, RtGpuFrameStats.Sample.DISABLED);
+            }
             VulkanCommandEncoder.memoryBarrier(cmd, stack);
             try (RtDebugLabels.Scope ignored = RtDebugLabels.scope(ctx, cmd, "fallback upscale");
                  RtFrameStats.Scope ignoredStats = RtFrameStats.FRAME.stage("frame.upscale");
@@ -1504,7 +1551,7 @@ public final class RtComposite {
             }
         }
         VulkanCommandEncoder.memoryBarrier(cmd, stack); // reconstructed visible to merge or exposure
-        return inset ? new Float2(jitterX / traceW, jitterY / traceH) : null;
+        return rrDone;
     }
 
     /**

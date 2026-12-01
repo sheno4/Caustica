@@ -114,8 +114,8 @@ public uint cameraCullMask() {
 }
 
 // The avatar must not shadow the first-person models when shading them.
-public uint shadowCullMask(bool viewModelPath) {
-    return CULL_SECONDARY | trackedGeometryMask() | (viewModelPath ? 0u : CULL_CAMERA_OWNER);
+public uint shadowCullMask(bool viewModelHit) {
+    return CULL_SECONDARY | trackedGeometryMask() | (viewModelHit ? 0u : CULL_CAMERA_OWNER);
 }
 
 public uint secondaryRadianceCullMask(bool viewModelPath, bool specularView) {

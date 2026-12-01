@@ -21,6 +21,8 @@ import org.joml.Matrix4f;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /** Optional access to the Vivecraft eye pass and its deferred world overlays. */
@@ -52,6 +54,10 @@ public final class VivecraftCompat {
         static Field frameIndex = hasEyeIntegration() ? resolveFrameIndex() : null;
     }
 
+    private static final class HapticAccess {
+        static final HapticSchedulerFields FIELDS = resolveHapticSchedulerFields();
+    }
+
     private static final class HandAccess {
         static HandHooks hooks = hasEyeIntegration() ? resolveHandHooks() : null;
         static HiddenHands hidden;
@@ -65,6 +71,28 @@ public final class VivecraftCompat {
 
     public static boolean hasEyeIntegration() {
         return Access.HOOKS != null;
+    }
+
+    public static void stopHapticScheduler(Object provider) {
+        HapticSchedulerFields fields = HapticAccess.FIELDS;
+        if (fields == null) return;
+        try {
+            Object scheduler = fields.scheduler.get(provider);
+            if (scheduler == null || !(fields.executor.get(scheduler) instanceof ScheduledExecutorService executor)) {
+                return;
+            }
+
+            // Pulses call the native runtime. Discard delayed pulses and finish any call already
+            // in progress before Vivecraft tears that runtime down.
+            executor.shutdownNow();
+            if (!executor.awaitTermination(250, TimeUnit.MILLISECONDS)) {
+                CausticaMod.LOGGER.warn("Vivecraft haptics did not stop before the VR provider was destroyed");
+            }
+        } catch (IllegalAccessException | SecurityException e) {
+            CausticaMod.LOGGER.warn("Cannot stop the Vivecraft haptic scheduler", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /** Vivecraft's render frame index, shared by the two eye passes. */
@@ -354,6 +382,21 @@ public final class VivecraftCompat {
             return null;
         }
     }
+
+    private static HapticSchedulerFields resolveHapticSchedulerFields() {
+        try {
+            Field scheduler = load("client_vr.provider.MCVR").getDeclaredField("hapticScheduler");
+            Field executor = scheduler.getType().getDeclaredField("executor");
+            scheduler.setAccessible(true);
+            executor.setAccessible(true);
+            return new HapticSchedulerFields(scheduler, executor);
+        } catch (ReflectiveOperationException | LinkageError | SecurityException e) {
+            CausticaMod.LOGGER.warn("Vivecraft haptic scheduler cleanup is unavailable", e);
+            return null;
+        }
+    }
+
+    private record HapticSchedulerFields(Field scheduler, Field executor) {}
 
     private static HandHooks resolveHandHooks() {
         try {

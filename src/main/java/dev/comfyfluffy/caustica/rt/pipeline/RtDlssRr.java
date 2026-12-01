@@ -23,11 +23,33 @@ import java.lang.foreign.ValueLayout;
  * vectors, reflection motion vectors), denoising and upscaling (render res → display res) in one pass.
  */
 public final class RtDlssRr {
-    public static final RtDlssRr INSTANCE = new RtDlssRr();
-    private static final RtDlssRr LEFT = new RtDlssRr();
-    private static final RtDlssRr RIGHT = new RtDlssRr();
-    private static final RtDlssRr LEFT_INSET = new RtDlssRr();
-    private static final RtDlssRr RIGHT_INSET = new RtDlssRr();
+    public static final RtDlssRr INSTANCE = new RtDlssRr(false);
+    private static final RtDlssRr LEFT = new RtDlssRr(true);
+    private static final RtDlssRr RIGHT = new RtDlssRr(true);
+    private static final RtDlssRr LEFT_INSET = new RtDlssRr(true);
+    private static final RtDlssRr RIGHT_INSET = new RtDlssRr(true);
+    private static final RtDlssRr[] FEATURES = {INSTANCE, LEFT, RIGHT, LEFT_INSET, RIGHT_INSET};
+    private static Configuration configuration;
+    private static boolean stereoFailed;
+
+    public record Configuration(boolean enabled, int quality, int preset) {}
+
+    public static Configuration updateConfiguration() {
+        Configuration requested = new Configuration(enabled(), quality(), renderPreset());
+        if (!requested.equals(configuration)) {
+            configuration = requested;
+            retryFailed();
+        }
+        return requested;
+    }
+
+    public static void retryFailed() {
+        stereoFailed = false;
+        for (RtDlssRr rr : FEATURES) {
+            if (rr.failed) rr.requestReset();
+            rr.failed = false;
+        }
+    }
 
     public static RtDlssRr forInset(View eye) {
         return switch (eye) {
@@ -47,15 +69,16 @@ public final class RtDlssRr {
     }
 
     public static void resetHistories() {
-        for (RtDlssRr rr : new RtDlssRr[]{INSTANCE, LEFT, RIGHT, LEFT_INSET, RIGHT_INSET}) {
-            rr.resetHistory = true;
-            rr.lastFrameNanos = 0;
+        for (RtDlssRr rr : FEATURES) {
+            rr.requestReset();
         }
     }
 
-    public static void resetInsetHistories() {
-        LEFT_INSET.resetHistory = true;
-        RIGHT_INSET.resetHistory = true;
+    public static void resetStereoHistories() {
+        LEFT.requestReset();
+        RIGHT.requestReset();
+        LEFT_INSET.requestReset();
+        RIGHT_INSET.requestReset();
     }
 
     public static void destroyAll() {
@@ -63,6 +86,7 @@ public final class RtDlssRr {
         LEFT.destroy();
         RIGHT.destroy();
         destroyInsets();
+        retryFailed();
     }
 
     public static void destroyInsets() {
@@ -95,9 +119,11 @@ public final class RtDlssRr {
     }
 
     private NgxLibrary lib;
+    private final boolean stereo;
     private MemorySegment feature = MemorySegment.NULL;
     private boolean initialized;
     private boolean failed;
+    private boolean recreate;
     private boolean loggedAvailable;
 
     private int featureRenderWidth = -1;
@@ -110,11 +136,29 @@ public final class RtDlssRr {
     private boolean resetHistory;
     private long lastFrameNanos;
 
-    private RtDlssRr() {
+    private RtDlssRr(boolean stereo) {
+        this.stereo = stereo;
+    }
+
+    public boolean canReconstruct() {
+        return enabled() && !failed && !(stereo && stereoFailed);
+    }
+
+    private void requestReset() {
+        resetHistory = true;
+        lastFrameNanos = 0;
+    }
+
+    private void fail(String operation, RuntimeException error) {
+        failed = true;
+        recreate = true;
+        if (stereo) stereoFailed = true;
+        CausticaMod.LOGGER.error("DLSS-RR {} failed; falling back for {}", operation,
+                stereo ? "both VR eyes" : "the desktop view", error);
     }
 
     public boolean isReady() {
-        return initialized && !failed && !isNull(feature);
+        return initialized && canReconstruct() && !isNull(feature);
     }
 
     /**
@@ -164,32 +208,28 @@ public final class RtDlssRr {
                         + " last=0x" + Integer.toHexString(lib.lastResult()));
             }
             return true;
-        } catch (Throwable t) {
-            failed = true;
-            CausticaMod.LOGGER.error("DLSS-RR evaluate failed; RT composite continues without it", t);
+        } catch (RuntimeException t) {
+            fail("evaluation", t);
             return false;
         }
     }
 
     /**
      * Asks NGX what render resolution the current quality mode expects for the given display size.
-     * Returns {@code null} only when RR is off (or already disabled from an earlier failure elsewhere)
-     * — in that state there is no feature to query and the caller should trace at full resolution.
-     * Once RR is active, a failed query (stale shim, old driver, bad NGX result) throws instead of
-     * silently falling back, so a broken render/display sync is never masked.
+     * Returns {@code null} when the view is using spatial fallback and has no RR input size.
      */
     public int[] queryOptimalRenderSize(int displayWidth, int displayHeight) {
-        if (!enabled() || failed) {
+        if (!canReconstruct()) {
             return null;
         }
         if (!(((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device)) {
             return null;
         }
-        ensureInitialized(device);
-        if (!lib.hasQueryOptimalDlssd()) {
-            throw new IllegalStateException("ngxshim is missing ngxshim_query_optimal_dlssd (stale native shim)");
-        }
         try (Arena arena = Arena.ofConfined()) {
+            ensureInitialized(device);
+            if (!lib.hasQueryOptimalDlssd()) {
+                throw new IllegalStateException("ngxshim is missing ngxshim_query_optimal_dlssd (stale native shim)");
+            }
             MemorySegment outWidth = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment outHeight = arena.allocate(ValueLayout.JAVA_INT);
             MemorySegment outSharpness = arena.allocate(ValueLayout.JAVA_FLOAT);
@@ -204,6 +244,9 @@ public final class RtDlssRr {
                         "ngxshim_query_optimal_dlssd returned invalid render size " + renderWidth + "x" + renderHeight);
             }
             return new int[] { renderWidth, renderHeight };
+        } catch (RuntimeException t) {
+            fail("input size query", t);
+            return null;
         }
     }
 
@@ -213,7 +256,7 @@ public final class RtDlssRr {
      * caller falls back to the non-RR path.
      */
     public boolean ensureFeature(long cmd, int renderWidth, int renderHeight, int displayWidth, int displayHeight) {
-        if (!enabled() || failed) {
+        if (!canReconstruct()) {
             return false;
         }
         if (!(((GpuDeviceAccessor) RenderSystem.getDevice()).caustica$getBackend() instanceof VulkanDevice device)) {
@@ -223,7 +266,7 @@ public final class RtDlssRr {
             ensureInitialized(device);
             int quality = quality();
             int preset = renderPreset();
-            if (featureRenderWidth != renderWidth || featureRenderHeight != renderHeight
+            if (recreate || featureRenderWidth != renderWidth || featureRenderHeight != renderHeight
                     || featureDisplayWidth != displayWidth || featureDisplayHeight != displayHeight
                     || featureQuality != quality || featurePreset != preset
                     || isNull(feature)) {
@@ -240,14 +283,14 @@ public final class RtDlssRr {
                 featureDisplayHeight = displayHeight;
                 featureQuality = quality;
                 featurePreset = preset;
-                resetHistory = true; // a fresh feature has no temporal history
+                recreate = false;
+                requestReset();
                 CausticaMod.LOGGER.info("DLSS-RR feature created: {}x{} -> {}x{} (quality {}, preset {})",
                         renderWidth, renderHeight, displayWidth, displayHeight, quality, preset);
             }
             return true;
-        } catch (Throwable t) {
-            failed = true;
-            CausticaMod.LOGGER.error("DLSS-RR setup failed; RT composite continues without it", t);
+        } catch (RuntimeException t) {
+            fail("setup", t);
             return false;
         }
     }
@@ -283,6 +326,7 @@ public final class RtDlssRr {
         }
         initialized = false;
         lib = null;
+        recreate = false;
     }
 
     private void releaseFeature(VulkanDevice device) {

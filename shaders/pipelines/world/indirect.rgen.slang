@@ -151,11 +151,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0), RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
         uint heldSlot = payloadHeldSlot();
-        bool trackedHit = isTrackedViewModel(payloadViewModel());
+        bool viewModelHit = payloadViewModel();
+        bool trackedHit = isTrackedViewModel(viewModelHit);
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
-        viewModelPath = viewModelPath || payloadViewModel();
-        uint shadowMask = shadowCullMask(viewModelPath);
+        viewModelPath = viewModelPath || viewModelHit;
+        uint shadowMask = shadowCullMask(viewModelHit);
         int hitDepth = indirectDepth++;
 
         // Minecraft's glint blend adds the squared source color at the visible item surface.
@@ -503,7 +504,7 @@ void main() {
                     && insetEdgeDistance(projectInsetUv(uv + pad, wideToInset)) >= INSET_BLEND_WIDTH
                     && insetEdgeDistance(projectInsetUv(uv + float2(-pad.x, pad.y), wideToInset)) >= INSET_BLEND_WIDTH
                     && insetEdgeDistance(projectInsetUv(uv + float2(pad.x, -pad.y), wideToInset)) >= INSET_BLEND_WIDTH) {
-                outImage[pix] = insetRadiance.SampleLevel(insetUv - worldPush.insetJitterUv, 0.0);
+                outImage[pix] = insetRadiance.SampleLevel(insetUv, 0.0);
                 return;
             }
         }
