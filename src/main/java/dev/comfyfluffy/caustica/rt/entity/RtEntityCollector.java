@@ -22,7 +22,6 @@ import net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhase;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.font.TextRenderable;
-import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.Model;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
@@ -297,15 +296,14 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         int idxStart = capture.idx.size();
         int uvStart = capture.uvList.size();
         int primStart = capture.prim.size();
-        boolean tagAvatarArms = vrCameraOwner && model instanceof HumanoidModel<?>;
-        RtCuboidEmitter.ModelTemplate directTemplate = cuboidEmitter.prepare(model, tagAvatarArms);
+        RtCuboidEmitter.ModelTemplate directTemplate = cuboidEmitter.prepare(model);
         long directCubeCounts = 0L;
         long drawStart = profileDynamicEntity ? RtFrameStats.FRAME.startStage() : 0L;
         try {
             if (directTemplate != null) {
-                directCubeCounts = cuboidEmitter.emit(directTemplate, poseStack, capture, color, tagAvatarArms);
+                directCubeCounts = cuboidEmitter.emit(directTemplate, poseStack, capture, color);
             } else {
-                emitModelFallback(model, poseStack, capture, lightCoords, overlayCoords, color, tagAvatarArms);
+                model.renderToBuffer(poseStack, capture, lightCoords, overlayCoords, color);
             }
         } finally {
             RtFrameStats.FRAME.endStage(directTemplate != null
@@ -332,7 +330,7 @@ public final class RtEntityCollector implements SubmitNodeCollector {
             capture.copySubmissionStateTo(parityCapture);
             long parityStart = profileDynamicEntity ? RtFrameStats.FRAME.startStage() : 0L;
             try {
-                emitModelFallback(model, poseStack, parityCapture, lightCoords, overlayCoords, color, tagAvatarArms);
+                model.renderToBuffer(poseStack, parityCapture, lightCoords, overlayCoords, color);
                 capture.assertSubmissionBitwiseIdentical(vertStart, idxStart, uvStart, primStart,
                         parityCapture, "model " + model.getClass().getName());
                 if (profileDynamicEntity) {
@@ -345,15 +343,6 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         // Vivecraft submits the controller arms and sleeves with its translucent hand render type.
         if (vrViewModel && stochasticAlpha && isVivecraftArmRenderType(renderType)) {
             capture.markTrackedArmPrimitives(primStart);
-        }
-    }
-
-    private static void emitModelFallback(Model<?> model, PoseStack poseStack, RtEntityCapture capture,
-                                          int light, int overlay, int color, boolean tagAvatarArms) {
-        if (tagAvatarArms) {
-            RtCuboidEmitter.emitAvatarParts(model.root(), poseStack, capture, light, overlay, color);
-        } else {
-            model.renderToBuffer(poseStack, capture, light, overlay, color);
         }
     }
 

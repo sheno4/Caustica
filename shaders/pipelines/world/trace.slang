@@ -16,7 +16,6 @@ public static const uint VIEW_MODEL_PRESENT = 64u;
 public static const uint VIEW_MODEL_FOREGROUND = 128u;
 public static const uint VR_AVATAR_PRESENT = 256u;
 public static const uint VR_EYE_VIEW = 1024u;
-public static const uint VR_TRACKED_ARMS_PRESENT = 2048u;
 public static const uint TERRAIN_BUCKETS = 4u;
 public static const uint SBT_RADIANCE = 0u;
 public static const uint SBT_SHADOW = TERRAIN_BUCKETS;
@@ -106,15 +105,10 @@ public uint trackedGeometryMask() {
 
 public uint trackedGeometryFlags(uint mask, bool directView) {
     if ((mask & CULL_VIEW_MODEL) == 0u) return 0u;
-    // Direct-view lighting uses the controller pose for arm occlusion. Reflected and refracted
-    // images use the body model pose.
-    if ((mask & USE_TRACKED_ARMS) != 0u) return PAYLOAD_SKIP_OWNER_HELD | PAYLOAD_SKIP_AVATAR_ARM;
-    return PAYLOAD_SKIP_OWNER_HELD | (directView ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
-}
-
-public uint directArmLightingMask(bool directSurface) {
-    return directSurface && (worldPush.flags & VR_TRACKED_ARMS_PRESENT) != 0u
-            ? USE_TRACKED_ARMS : 0u;
+    // The tracked item occupies the light source's actual pose. Skip its avatar attachment when
+    // traversing that capture. Arms use the controller pose on camera rays and for hand contacts.
+    bool showTrackedArms = directView || (mask & USE_TRACKED_ARMS) != 0u;
+    return PAYLOAD_SKIP_OWNER_HELD | (showTrackedArms ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
 }
 
 public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
@@ -131,9 +125,11 @@ public uint cameraCullMask() {
     return CULL_PRIMARY | trackedGeometryMask();
 }
 
-// The avatar must not shadow the first-person models when shading them.
+// First-person models receive local contact shadows. World shadow receivers use the full avatar.
 public uint shadowCullMask(bool viewModelHit) {
-    return CULL_SECONDARY | trackedGeometryMask() | (viewModelHit ? 0u : CULL_CAMERA_OWNER);
+    if (viewModelHit) return CULL_SECONDARY | trackedGeometryMask();
+    uint fallback = (worldPush.flags & VR_AVATAR_PRESENT) == 0u ? trackedGeometryMask() : 0u;
+    return CULL_SECONDARY | CULL_CAMERA_OWNER | fallback;
 }
 
 public uint secondaryRadianceCullMask(bool viewModelPath, bool specularView) {

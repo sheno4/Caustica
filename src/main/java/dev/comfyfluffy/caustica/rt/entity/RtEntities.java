@@ -391,7 +391,7 @@ public final class RtEntities {
                                 Vector4f viewModelBounds, int glintSlot, long viewModelLightGeom,
                                 long viewModelLightPositions, long viewModelLightSamples, int viewModelLightTriangles,
                                 long viewModelLightFootprints, int viewModelLightFootprintCount,
-                                boolean vrAvatarPresent, boolean vrTrackedArmsPresent) {
+                                boolean vrAvatarPresent) {
     }
 
     private record FrameUse(FrameLists lists, TableSlot table) {
@@ -632,7 +632,6 @@ public final class RtEntities {
         long viewModelLightFootprints;
         int viewModelLightFootprintCount;
         boolean vrAvatarPresent;
-        boolean vrTrackedArmsPresent;
 
         final GraphicsUseWaiter graphicsUseWaiter;
 
@@ -659,13 +658,13 @@ public final class RtEntities {
         boolean captureWorldEntities = enabled();
         if (!captureWorldEntities && viewModel == null) {
             motionHistories.remove(view);
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false, false);
+            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
         }
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) {
             motionHistories.remove(view);
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false, false);
+            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
         }
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         setCamera(camX, camY, camZ, projection, viewRotation);
@@ -700,7 +699,7 @@ public final class RtEntities {
         RtFrameStats.FRAME.count("entityRetainedGeometryBytes", retainedGeometryBytes);
 
         if (build.instances == null) {
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false, false);
+            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
         }
         try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.uploadFlush")) {
             build.motion.flushWrites();
@@ -713,7 +712,7 @@ public final class RtEntities {
                 new FrameUse(build.lists, build.table), viewModelBounds, build.glintSlot, build.viewModelLightGeom,
                 build.viewModelLightPositions, build.viewModelLightSamples, build.viewModelLightTriangles,
                 build.viewModelLightFootprints, build.viewModelLightFootprintCount,
-                build.vrAvatarPresent, build.vrTrackedArmsPresent);
+                build.vrAvatarPresent);
     }
 
     private Vector4f appendViewModel(RtContext ctx, FrameBuild build, View view, MotionHistory history,
@@ -744,7 +743,6 @@ public final class RtEntities {
         appendCapture(ctx, build, motion, -1, ENTITY_BIT, MASK_VIEW_MODEL,
                 translationTransform((float) (camX - rbx), (float) (camY - rby), (float) (camZ - rbz)),
                 view.isEye());
-        build.vrTrackedArmsPresent = capture.hasTrackedArms;
         if (capture.hasGlint) build.glintSlot = RtEntityTextures.INSTANCE.glintSlot();
         history.viewModel = storeEntityPrev(previous, capture.verts, camX, camY, camZ);
         build.logicalCount++;

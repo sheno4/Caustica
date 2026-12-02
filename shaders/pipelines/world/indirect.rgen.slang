@@ -69,7 +69,7 @@ float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal
     // Split the pixel's sky directions across its path samples so raising SPP does not multiply
     // the low-SPP sky sampling budget.
     uint samples = budget / spp + (sampleIndex % spp < budget % spp ? 1u : 0u);
-    uint mask = shadowCullMask(true) | directArmLightingMask(true);
+    uint mask = shadowCullMask(true) | USE_TRACKED_ARMS;
     float3 sum = float3(0.0);
     for (uint i = 0u; i < samples; ++i) {
         float radiusSample = rndf(seed);
@@ -197,8 +197,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         bool sampledEmitterHit = sampledViewModelLights && (payload.flags & PAYLOAD_VIEW_MODEL_LIGHT) != 0u;
         sampledViewModelLights = false;
         viewModelPath = viewModelPath || viewModelHit;
-        uint armLightingMask = directArmLightingMask(bounce == 0);
+        uint armLightingMask = bounce == 0 && trackedHit ? USE_TRACKED_ARMS : 0u;
         uint shadowMask = shadowCullMask(viewModelHit) | armLightingMask;
+        // Held emitters sample the actual tracked mesh. Keep it in the visibility query and
+        // filter its duplicate avatar attachment; world receivers still get the avatar arms.
+        uint heldLightShadowMask = shadowMask | trackedGeometryMask();
         int hitDepth = indirectDepth++;
 
         // Minecraft's glint blend adds the squared source color at the visible item surface.
@@ -293,7 +296,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             float3 albedo = payloadAlbedo();
             if (hasViewModelLights) {
                 L += throughput * shadeViewModelLights(hitPos, n, n, -rd, albedo,
-                        true, 0.0, shadowMask, viewModelLightSeed);
+                        true, 0.0, heldLightShadowMask, viewModelLightSeed);
             }
 
             float3 lightDir = celestialLight.dir;
@@ -334,7 +337,6 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
             sampledViewModelLights = hasViewModelLights;
-            diffuseArmMask = armLightingMask;
             continue;
         }
 
@@ -361,7 +363,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         // at the actual intersection, which also preserves the authored specular lobe.
         if (hasViewModelLights) {
             L += throughput * shadeViewModelLights(hitPos, n, biasNormal, v, diffAlb,
-                    false, activeSss, shadowMask, viewModelLightSeed);
+                    false, activeSss, heldLightShadowMask, viewModelLightSeed);
         }
 
         // Emissive surfaces (lava, glowstone, torches, ...) add radiance directly, colored by albedo.
