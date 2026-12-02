@@ -1263,7 +1263,9 @@ public final class RtComposite {
                     bounds == null ? ZERO_FLOAT4 : new Float4(bounds.x, bounds.y, bounds.z, bounds.w),
                     fe.glintSlot(), fe.viewModelLightGeom(), fe.viewModelLightPositions(),
                     fe.viewModelLightSamples(), fe.viewModelLightTriangles(), fe.viewModelLightFootprints(),
-                    fe.viewModelLightFootprintCount());
+                    fe.viewModelLightFootprintCount(),
+                    shaderContactBounds(fe.vrContactMin0()), shaderContactBounds(fe.vrContactMax0()),
+                    shaderContactBounds(fe.vrContactMin1()), shaderContactBounds(fe.vrContactMax1()));
             boolean insetReconstructed = foveatedTargets != null
                     && recordFoveatedInset(ctx, cmd, stack, active, scene, history, reuseInset, gpuSample);
             RtImage wide = foveatedTargets == null ? rrOutput : foveatedTargets.wideColor;
@@ -1373,7 +1375,12 @@ public final class RtComposite {
                               RtGpuExecutor.GraphicsUse graphicsUse, RtGpuExecutor.GraphicsUseWaiter waiter,
                               Float4 viewModelBounds, int glintSlot, long viewModelLightGeom,
                               long viewModelLightPositions, long viewModelLightSamples, int viewModelLightTriangles,
-                              long viewModelLightFootprints, int viewModelLightFootprintCount) {}
+                              long viewModelLightFootprints, int viewModelLightFootprintCount,
+                              Float4 vrContactMin0, Float4 vrContactMax0, Float4 vrContactMin1, Float4 vrContactMax1) {}
+
+    private static Float4 shaderContactBounds(Vector4f bounds) {
+        return bounds == null ? ZERO_FLOAT4 : new Float4(bounds.x, bounds.y, bounds.z, bounds.w);
+    }
 
     private boolean recordFoveatedInset(RtContext ctx, VkCommandBuffer cmd, MemoryStack stack, RtPipeline active,
                                      TraceScene scene, MotionHistory history, boolean reuseInset, RtGpuFrameStats.Sample gpuSample) {
@@ -1477,7 +1484,8 @@ public final class RtComposite {
                 scene.viewModelLightSamples(),
                 scene.viewModelLightTriangles(),
                 scene.viewModelLightFootprints(),
-                scene.viewModelLightFootprintCount()
+                scene.viewModelLightFootprintCount(),
+                scene.vrContactMin0(), scene.vrContactMax0(), scene.vrContactMin1(), scene.vrContactMax1()
         ).write(push);
         pushBuf.flush(0L, WORLD_PUSH_SIZE);
         // Push the BDA ring slot's address plus the small hot subset used directly by the shaders.

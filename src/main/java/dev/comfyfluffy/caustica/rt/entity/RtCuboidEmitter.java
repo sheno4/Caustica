@@ -40,8 +40,10 @@ final class RtCuboidEmitter {
      * Return a template only after validating the complete ordered tree. Nothing is written on failure,
      * so the caller can safely use vanilla's final render method as the fallback.
      */
-    ModelTemplate prepare(Model<?> model) {
-        if (!VANILLA_MODEL_CLASS.get(model.getClass())) {
+    ModelTemplate prepare(Model<?> model, boolean tagAvatarArms) {
+        // Humanoid avatar submissions use Model's final render method. Validate the whole cube
+        // tree before specializing Vivecraft's geometry just as for vanilla models.
+        if (!tagAvatarArms && !VANILLA_MODEL_CLASS.get(model.getClass())) {
             return null;
         }
         ModelPart root = model.root();
@@ -66,18 +68,22 @@ final class RtCuboidEmitter {
     }
 
     /** Return packed actual cube counts: specialized in the high 32 bits, generic in the low 32 bits. */
-    long emit(ModelTemplate template, PoseStack poseStack, RtEntityCapture capture, int color) {
+    long emit(ModelTemplate template, PoseStack poseStack, RtEntityCapture capture, int color,
+              boolean tagAvatarArms) {
         capture.ensureAdditionalVertexCapacity(template.maxVertices);
-        return emitPart(template.root, poseStack, capture, color);
+        return emitPart(template.root, poseStack, capture, color, tagAvatarArms);
     }
 
-    private long emitPart(PartTemplate template, PoseStack poseStack, RtEntityCapture capture, int color) {
+    private long emitPart(PartTemplate template, PoseStack poseStack, RtEntityCapture capture, int color,
+                          boolean tagAvatarArms) {
         ModelPart part = template.part;
         if (!part.visible || template.empty()) {
             return 0L;
         }
         poseStack.pushPose();
         part.translateAndRotate(poseStack);
+        boolean tagSubtree = tagAvatarArms && template.avatarArm;
+        int firstPrimitive = capture.prim.size();
         long counts = 0L;
         if (!part.skipDraw) {
             PoseStack.Pose pose = poseStack.last();
@@ -92,10 +98,51 @@ final class RtCuboidEmitter {
             }
         }
         for (PartTemplate child : template.children) {
-            counts += emitPart(child, poseStack, capture, color);
+            counts += emitPart(child, poseStack, capture, color, tagAvatarArms && !tagSubtree);
         }
         poseStack.popPose();
+        if (tagSubtree) capture.markAvatarArmPrimitives(firstPrimitive);
         return counts;
+    }
+
+    private static boolean avatarArmPart(String name) {
+        // Vivecraft's split-limb player models and armor use separate hand and sleeve roots.
+        return switch (name) {
+            case "left_arm", "right_arm", "left_sleeve", "right_sleeve",
+                 "left_hand", "right_hand", "left_hand_sleeve", "right_hand_sleeve" -> true;
+            default -> false;
+        };
+    }
+
+    /** Traverse named avatar parts when native cube compilation is required. */
+    static void emitAvatarParts(ModelPart part, PoseStack poseStack, RtEntityCapture capture,
+                                int light, int overlay, int color) {
+        if (!part.visible) return;
+        ModelPartAccessor access = (ModelPartAccessor) (Object) part;
+        var children = access.caustica$children();
+        var cubes = access.caustica$cubes();
+        if (children.isEmpty() && cubes.isEmpty()) return;
+
+        poseStack.pushPose();
+        try {
+            part.translateAndRotate(poseStack);
+            if (!part.skipDraw) {
+                for (ModelPart.Cube cube : cubes) {
+                    cube.compile(poseStack.last(), capture, light, overlay, color);
+                }
+            }
+            for (var child : children.entrySet()) {
+                if (avatarArmPart(child.getKey())) {
+                    int start = capture.prim.size();
+                    child.getValue().render(poseStack, capture, light, overlay, color);
+                    capture.markAvatarArmPrimitives(start);
+                } else {
+                    emitAvatarParts(child.getValue(), poseStack, capture, light, overlay, color);
+                }
+            }
+        } finally {
+            poseStack.popPose();
+        }
     }
 
     private void emitEightCornerCube(EightCornerCube cube, PoseStack.Pose pose,
@@ -147,7 +194,7 @@ final class RtCuboidEmitter {
         }
 
         static ModelTemplate create(ModelPart root) {
-            PartTemplate part = PartTemplate.create(root);
+            PartTemplate part = PartTemplate.create(root, false);
             return part != null ? new ModelTemplate(part) : null;
         }
 
@@ -160,12 +207,14 @@ final class RtCuboidEmitter {
         final ModelPart part;
         final CubeTemplate[] cubes;
         final PartTemplate[] children;
+        final boolean avatarArm;
         final int maxVertices;
 
-        private PartTemplate(ModelPart part, CubeTemplate[] cubes, PartTemplate[] children) {
+        private PartTemplate(ModelPart part, CubeTemplate[] cubes, PartTemplate[] children, boolean avatarArm) {
             this.part = part;
             this.cubes = cubes;
             this.children = children;
+            this.avatarArm = avatarArm;
             int vertices = 0;
             for (CubeTemplate cube : cubes) {
                 vertices = Math.addExact(vertices, Math.multiplyExact(cube.faceCount, 4));
@@ -176,7 +225,7 @@ final class RtCuboidEmitter {
             this.maxVertices = vertices;
         }
 
-        static PartTemplate create(ModelPart part) {
+        static PartTemplate create(ModelPart part, boolean avatarArm) {
             ModelPartAccessor access = (ModelPartAccessor) (Object) part;
             List<ModelPart.Cube> sourceCubes = access.caustica$cubes();
             CubeTemplate[] cubes = new CubeTemplate[sourceCubes.size()];
@@ -190,14 +239,14 @@ final class RtCuboidEmitter {
             Map<String, ModelPart> sourceChildren = access.caustica$children();
             PartTemplate[] children = new PartTemplate[sourceChildren.size()];
             int i = 0;
-            for (ModelPart child : sourceChildren.values()) {
-                PartTemplate childTemplate = create(child);
+            for (var child : sourceChildren.entrySet()) {
+                PartTemplate childTemplate = create(child.getValue(), avatarArmPart(child.getKey()));
                 if (childTemplate == null) {
                     return null;
                 }
                 children[i++] = childTemplate;
             }
-            return new PartTemplate(part, cubes, children);
+            return new PartTemplate(part, cubes, children, avatarArm);
         }
 
         boolean empty() {
@@ -223,8 +272,9 @@ final class RtCuboidEmitter {
                 return false;
             }
             int i = 0;
-            for (ModelPart child : currentChildren.values()) {
-                if (!children[i++].matches(child)) {
+            for (var child : currentChildren.entrySet()) {
+                PartTemplate childTemplate = children[i++];
+                if (childTemplate.avatarArm != avatarArmPart(child.getKey()) || !childTemplate.matches(child.getValue())) {
                     return false;
                 }
             }

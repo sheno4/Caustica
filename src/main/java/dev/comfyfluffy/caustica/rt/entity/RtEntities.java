@@ -391,7 +391,14 @@ public final class RtEntities {
                                 Vector4f viewModelBounds, int glintSlot, long viewModelLightGeom,
                                 long viewModelLightPositions, long viewModelLightSamples, int viewModelLightTriangles,
                                 long viewModelLightFootprints, int viewModelLightFootprintCount,
-                                boolean vrAvatarPresent) {
+                                boolean vrAvatarPresent, Vector4f vrContactMin0, Vector4f vrContactMax0,
+                                Vector4f vrContactMin1, Vector4f vrContactMax1) {
+        private static final Vector4f EMPTY_CONTACT = new Vector4f(0f, 0f, 0f, 0f);
+
+        private static FrameEntities empty(List<RtAccel.Instance> base) {
+            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false,
+                    EMPTY_CONTACT, EMPTY_CONTACT, EMPTY_CONTACT, EMPTY_CONTACT);
+        }
     }
 
     private record FrameUse(FrameLists lists, TableSlot table) {
@@ -632,6 +639,10 @@ public final class RtEntities {
         long viewModelLightFootprints;
         int viewModelLightFootprintCount;
         boolean vrAvatarPresent;
+        Vector4f vrContactMin0 = FrameEntities.EMPTY_CONTACT;
+        Vector4f vrContactMax0 = FrameEntities.EMPTY_CONTACT;
+        Vector4f vrContactMin1 = FrameEntities.EMPTY_CONTACT;
+        Vector4f vrContactMax1 = FrameEntities.EMPTY_CONTACT;
 
         final GraphicsUseWaiter graphicsUseWaiter;
 
@@ -658,13 +669,13 @@ public final class RtEntities {
         boolean captureWorldEntities = enabled();
         if (!captureWorldEntities && viewModel == null) {
             motionHistories.remove(view);
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
+            return FrameEntities.empty(base);
         }
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null) {
             motionHistories.remove(view);
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
+            return FrameEntities.empty(base);
         }
         float partial = mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
         setCamera(camX, camY, camZ, projection, viewRotation);
@@ -699,7 +710,7 @@ public final class RtEntities {
         RtFrameStats.FRAME.count("entityRetainedGeometryBytes", retainedGeometryBytes);
 
         if (build.instances == null) {
-            return new FrameEntities(base, List.of(), List.of(), 0L, null, null, 0, 0L, 0L, 0L, 0, 0L, 0, false);
+            return FrameEntities.empty(base);
         }
         try (RtFrameStats.Scope ignored = RtFrameStats.FRAME.stage("entity.uploadFlush")) {
             build.motion.flushWrites();
@@ -712,7 +723,8 @@ public final class RtEntities {
                 new FrameUse(build.lists, build.table), viewModelBounds, build.glintSlot, build.viewModelLightGeom,
                 build.viewModelLightPositions, build.viewModelLightSamples, build.viewModelLightTriangles,
                 build.viewModelLightFootprints, build.viewModelLightFootprintCount,
-                build.vrAvatarPresent);
+                build.vrAvatarPresent, build.vrContactMin0, build.vrContactMax0,
+                build.vrContactMin1, build.vrContactMax1);
     }
 
     private Vector4f appendViewModel(RtContext ctx, FrameBuild build, View view, MotionHistory history,
@@ -740,9 +752,19 @@ public final class RtEntities {
         Vector4f bounds = view == View.DESKTOP
                 ? projectViewModelBounds(new Matrix4f(projection).mul(viewRotation)) : new Vector4f(-1f, -1f, 1f, 1f);
         Motion motion = uploadVertexMotion(ctx, build, capture.verts, previous, camX, camY, camZ);
+        float x = (float) (camX - rbx);
+        float y = (float) (camY - rby);
+        float z = (float) (camZ - rbz);
         appendCapture(ctx, build, motion, -1, ENTITY_BIT, MASK_VIEW_MODEL,
-                translationTransform((float) (camX - rbx), (float) (camY - rby), (float) (camZ - rbz)),
-                view.isEye());
+                translationTransform(x, y, z), view.isEye());
+        if (view.isEye()) {
+            build.vrContactMin0 = new Vector4f().zero();
+            build.vrContactMax0 = new Vector4f().zero();
+            build.vrContactMin1 = new Vector4f().zero();
+            build.vrContactMax1 = new Vector4f().zero();
+            capture.writeVrContactBounds(0, x, y, z, build.vrContactMin0, build.vrContactMax0);
+            capture.writeVrContactBounds(1, x, y, z, build.vrContactMin1, build.vrContactMax1);
+        }
         if (capture.hasGlint) build.glintSlot = RtEntityTextures.INSTANCE.glintSlot();
         history.viewModel = storeEntityPrev(previous, capture.verts, camX, camY, camZ);
         build.logicalCount++;

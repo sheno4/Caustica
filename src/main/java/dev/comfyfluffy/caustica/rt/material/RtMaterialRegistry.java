@@ -259,6 +259,10 @@ public final class RtMaterialRegistry {
         int dynamicReserve = Math.max(64, Math.addExact(sprites.size(),
                 Math.multiplyExact(entityResources.size(), 3)));
         int recordCapacity = Math.addExact(headers.size(), dynamicReserve);
+        if (recordCapacity > (1 << 24)) {
+            throw new IllegalStateException("RT material table exceeds the 24-bit entity material ID range: "
+                    + recordCapacity);
+        }
         long byteSize = Math.multiplyExact((long) recordCapacity, MaterialHeaderData.BYTE_SIZE);
         if (byteSize > Integer.MAX_VALUE) {
             throw new IllegalStateException("RT material table exceeds mapped-buffer limit: " + byteSize);

@@ -37,6 +37,13 @@ import foveation;
 static const float GLINT_RADIANCE_SCALE = 300.0; // cd/m² at full texture intensity
 static const uint MIN_HAND_SKY_SAMPLES_PER_PIXEL = 8u;
 
+uint diffuseContactArmMask(float3 origin, uint armLightingMask, inout uint seed) {
+    if (armLightingMask != 0u) return armLightingMask;
+    float contact = trackedContactWeight(origin);
+    // Each path can visit only one arm pose. Sample the same transition as direct visibility.
+    return contact >= 1.0 || (contact > 0.0 && rndf(seed) < contact) ? USE_TRACKED_ARMS : 0u;
+}
+
 float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStack medium,
                           float rayConeWidth, float rayConeSpread) {
     Payload surface = traceGuideHit(mask, origin, 0.0, direction, 10000.0, rayConeWidth, rayConeSpread);
@@ -337,6 +344,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
             sampledViewModelLights = hasViewModelLights;
+            diffuseArmMask = diffuseContactArmMask(ro, armLightingMask, seed);
             continue;
         }
 
@@ -509,7 +517,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // A controller arm or item uses its real poses for local diffuse occlusion. Keep the
             // body model for specular paths, including reflections inside the held item.
             viewModelDiffuseSegment = trackedHit;
-            diffuseArmMask = armLightingMask;
+            diffuseArmMask = diffuseContactArmMask(ro, armLightingMask, seed);
             skipDiffuseSky = sampleHandSky;
         }
 

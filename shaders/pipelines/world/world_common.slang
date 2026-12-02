@@ -98,6 +98,10 @@ public struct WorldPush {
     public uint     viewModelLightTriangles;
     public uint64_t viewModelLightFootprints; // five float4 lanes per emitting quad footprint
     public uint     viewModelLightFootprintCount;
+    public float4   vrContactMin0; // rebased tracked arm + held geometry bounds; w = valid
+    public float4   vrContactMax0;
+    public float4   vrContactMin1;
+    public float4   vrContactMax1;
 };
 
 // 32-byte hot area-light record. Linear ACEScg radiance uses packed R11G11B10; the
@@ -200,6 +204,7 @@ public static const uint HELD_SLOT_MASK = 3u;
 public static const uint PAYLOAD_TRACKED_ARM = 1u << 15u;
 public static const uint PAYLOAD_SKY_PROBE = 1u << 16u;
 public static const uint PAYLOAD_SKIP_DIFFUSE_SKY = 1u << 17u;
+public static const uint PAYLOAD_SKIP_AVATAR_ARM = 1u << 18u;
 
 public uint payloadHeldSlotFlags(uint heldSlot) {
     return (heldSlot & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;
@@ -236,11 +241,12 @@ public static const uint MATERIAL_DIELECTRIC = 3u;
 // Entity per-triangle record (48 B). The final three words carry half2 UVs for glinted primitives.
 public static const uint ENTITY_PRIM_GLINT = 0x80000000u;
 public static const uint ENTITY_PRIM_OWNER_HELD = 0x40000000u;
-public static const uint ENTITY_PRIM_OWNER_HELD_OPAQUE = 0x20000000u;
+public static const uint ENTITY_PRIM_FORCE_OPAQUE = 0x20000000u;
 public static const uint ENTITY_PRIM_VIEW_MODEL_LIGHT = 0x10000000u;
 public static const uint ENTITY_PRIM_TRACKED_ARM = 0x08000000u;
 public static const uint ENTITY_PRIM_HELD_SLOT_SHIFT = 25u;
-public static const uint ENTITY_PRIM_MATERIAL_MASK = 0x01ffffffu;
+public static const uint ENTITY_PRIM_AVATAR_ARM = 0x01000000u;
+public static const uint ENTITY_PRIM_MATERIAL_MASK = 0x00ffffffu;
 
 public uint entityPrimHeldSlot(uint materialId) {
     return (materialId >> ENTITY_PRIM_HELD_SLOT_SHIFT) & HELD_SLOT_MASK;

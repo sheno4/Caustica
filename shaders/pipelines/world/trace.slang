@@ -107,8 +107,8 @@ public uint trackedGeometryFlags(uint mask, bool directView) {
     if ((mask & CULL_VIEW_MODEL) == 0u) return 0u;
     // The tracked item occupies the light source's actual pose. Skip its avatar attachment when
     // traversing that capture. Arms use the controller pose on camera rays and for hand contacts.
-    bool showTrackedArms = directView || (mask & USE_TRACKED_ARMS) != 0u;
-    return PAYLOAD_SKIP_OWNER_HELD | (showTrackedArms ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
+    if ((mask & USE_TRACKED_ARMS) != 0u) return PAYLOAD_SKIP_OWNER_HELD | PAYLOAD_SKIP_AVATAR_ARM;
+    return PAYLOAD_SKIP_OWNER_HELD | (directView ? 0u : PAYLOAD_SKIP_TRACKED_ARM);
 }
 
 public float3 traceDiffuseSky(uint cullMask, float3 origin, float3 direction) {
@@ -130,6 +130,23 @@ public uint shadowCullMask(bool viewModelHit) {
     if (viewModelHit) return CULL_SECONDARY | trackedGeometryMask();
     uint fallback = (worldPush.flags & VR_AVATAR_PRESENT) == 0u ? trackedGeometryMask() : 0u;
     return CULL_SECONDARY | CULL_CAMERA_OWNER | fallback;
+}
+
+float handContactWeight(float3 position, float4 boundsMin, float4 boundsMax) {
+    if (boundsMin.w == 0.0) return 0.0;
+    float3 outside = max(max(boundsMin.xyz - position, position - boundsMax.xyz), float3(0.0));
+    // Fade outside the captured geometry by its own dimensions. The bias floor keeps flat meshes
+    // and receiver origins displaced for self-intersection from creating a hard boundary.
+    float3 fadeDistance = max((boundsMax.xyz - boundsMin.xyz) * 0.5, float3(4.0 * SURF_BIAS));
+    if (any(outside >= fadeDistance)) return 0.0;
+    float3 distance = outside / fadeDistance;
+    return 1.0 - smoothstep(0.0, 1.0, dot(distance, distance));
+}
+
+public float trackedContactWeight(float3 position) {
+    if ((worldPush.flags & VR_AVATAR_PRESENT) == 0u || trackedGeometryMask() == 0u) return 0.0;
+    return max(handContactWeight(position, worldPush.vrContactMin0, worldPush.vrContactMax0),
+               handContactWeight(position, worldPush.vrContactMin1, worldPush.vrContactMax1));
 }
 
 public uint secondaryRadianceCullMask(bool viewModelPath, bool specularView) {
@@ -175,7 +192,7 @@ public Payload makeShadowPayload() {
     return shadowPayload;
 }
 
-public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, float tmax) {
+VisibilityResult traceVisibility(uint cullMask, float3 origin, float3 dir, float tmax) {
     // Vulkan requires an identical payload structure for every stage reachable by this trace. The shadow
     // path uses only the albedo view as accumulated transmittance and hitT as the nearest-water crossing.
     Payload shadowPayload = makeShadowPayload();
@@ -192,6 +209,24 @@ public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, flo
     result.transmittance = shadowPayload.flags == 0u
             ? unpackAlbedo(shadowPayload) : float3(0.0, 0.0, 0.0);
     result.waterHitT = shadowPayload.hitT;
+    return result;
+}
+
+public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, float tmax) {
+    // The avatar remains the world shadow caster beyond each tracked hand's contact region.
+    if ((cullMask & CULL_CAMERA_OWNER) == 0u) return traceVisibility(cullMask, origin, dir, tmax);
+    float contact = trackedContactWeight(origin);
+    if (contact <= 0.0) return traceVisibility(cullMask, origin, dir, tmax);
+
+    uint contactMask = cullMask | trackedGeometryMask() | USE_TRACKED_ARMS;
+    VisibilityResult tracked = traceVisibility(contactMask, origin, dir, tmax);
+    if (contact >= 1.0) return tracked;
+
+    VisibilityResult avatar = traceVisibility(cullMask, origin, dir, tmax);
+    VisibilityResult result;
+    result.transmittance = lerp(avatar.transmittance, tracked.transmittance, contact);
+    result.waterHitT = avatar.waterHitT > 0.0 && any(avatar.transmittance > 0.0)
+            ? avatar.waterHitT : tracked.waterHitT;
     return result;
 }
 

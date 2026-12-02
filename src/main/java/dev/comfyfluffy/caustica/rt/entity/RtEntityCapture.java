@@ -10,6 +10,7 @@ import net.minecraft.client.resources.model.geometry.BakedQuad;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.joml.Vector3fc;
+import org.joml.Vector4f;
 
 /**
  * A {@link VertexConsumer} that records the posed entity geometry vanilla emits — exactly the same bulk
@@ -25,12 +26,13 @@ public final class RtEntityCapture implements VertexConsumer {
     private static final int DEFAULT_VERTEX_CAPACITY = 1024;
     // Material ID metadata shared with world_common.slang.
     private static final int OWNER_HELD = 0x40000000;
-    private static final int OWNER_HELD_OPAQUE = 0x20000000;
+    private static final int FORCE_OPAQUE = 0x20000000;
     private static final int SAMPLED_EMISSION = 0x10000000;
     private static final int TRACKED_ARM = 0x08000000;
+    private static final int AVATAR_ARM = 0x01000000;
     private static final int HELD_ITEM_SLOT_SHIFT = 25;
     private static final int HELD_ITEM_SLOT_MASK = 3 << HELD_ITEM_SLOT_SHIFT;
-    static final int MATERIAL_ID_MASK = 0x01ffffff;
+    static final int MATERIAL_ID_MASK = 0x00ffffff;
     // Same magnitude as RtTerrain.QuadCapture.OFFSET (2e-4 blocks) — proven large enough to break a BVH
     // depth tie without a visible gap at terrain/entity scale.
     private static final float ORDER_OFFSET = 2.0e-4f;
@@ -43,6 +45,8 @@ public final class RtEntityCapture implements VertexConsumer {
     boolean hasGlint;
     boolean cameraOwnerHeldItem;
     int heldItemSlot;
+    private final int[] vrHandStart = new int[2];
+    private final int[] vrHandEnd = new int[2];
     // One classification per triangle in capture order. The upload path repacks indices + primitive
     // records into fixed {opaque, any-hit} BLAS geometries while positions/UVs stay shared. Keeping
     // capture order here preserves glow meshes, parity checks and motion topology.
@@ -111,6 +115,7 @@ public final class RtEntityCapture implements VertexConsumer {
         hasGlint = false;
         cameraOwnerHeldItem = false;
         heldItemSlot = 0;
+        java.util.Arrays.fill(vrHandEnd, 0);
     }
 
     private void ensureVertexCapacity(int vertexCount) {
@@ -259,6 +264,54 @@ public final class RtEntityCapture implements VertexConsumer {
         for (int lane = firstPrimitiveLane + 8; lane < prim.size(); lane += 12) {
             int material = Float.floatToRawIntBits(prim.getFloat(lane));
             prim.set(lane, Float.intBitsToFloat((material & ~HELD_ITEM_SLOT_MASK) | TRACKED_ARM));
+        }
+    }
+
+    void beginVrContactHand(boolean mainHand) {
+        vrHandStart[mainHand ? 0 : 1] = verts.size();
+    }
+
+    void endVrContactHand(boolean mainHand) {
+        vrHandEnd[mainHand ? 0 : 1] = verts.size();
+    }
+
+    void writeVrContactBounds(int hand, float x, float y, float z, Vector4f min, Vector4f max) {
+        int start = vrHandStart[hand];
+        int end = vrHandEnd[hand];
+        if (start >= end) return;
+        float[] vertices = verts.elements();
+        float minX = vertices[start];
+        float minY = vertices[start + 1];
+        float minZ = vertices[start + 2];
+        float maxX = minX;
+        float maxY = minY;
+        float maxZ = minZ;
+        for (int i = start + 3; i < end; i += 3) {
+            minX = Math.min(minX, vertices[i]);
+            minY = Math.min(minY, vertices[i + 1]);
+            minZ = Math.min(minZ, vertices[i + 2]);
+            maxX = Math.max(maxX, vertices[i]);
+            maxY = Math.max(maxY, vertices[i + 1]);
+            maxZ = Math.max(maxZ, vertices[i + 2]);
+        }
+        min.set(minX + x, minY + y, minZ + z, 1f);
+        max.set(maxX + x, maxY + y, maxZ + z, 1f);
+        if (!min.isFinite() || !max.isFinite()) {
+            min.zero();
+            max.zero();
+        }
+    }
+
+    void markAvatarArmPrimitives(int firstPrimitiveLane) {
+        for (int lane = firstPrimitiveLane + 8; lane < prim.size(); lane += 12) {
+            int triangle = lane / 12;
+            int material = Float.floatToRawIntBits(prim.getFloat(lane)) | AVATAR_ARM;
+            // Visibility policy runs in any-hit even for normally opaque armor.
+            if (alphaBuckets.getInt(triangle) == RtAccel.ENTITY_BUCKET_OPAQUE) {
+                material |= FORCE_OPAQUE;
+                alphaBuckets.set(triangle, RtAccel.ENTITY_BUCKET_ANY_HIT);
+            }
+            prim.set(lane, Float.intBitsToFloat(material));
         }
     }
 
@@ -475,7 +528,7 @@ public final class RtEntityCapture implements VertexConsumer {
             // The any-hit shader filters this geometry from hand reflections while retaining the
             // original opacity behavior for ordinary scene rays.
             material |= OWNER_HELD;
-            if (alphaBucket == RtAccel.ENTITY_BUCKET_OPAQUE) material |= OWNER_HELD_OPAQUE;
+            if (alphaBucket == RtAccel.ENTITY_BUCKET_OPAQUE) material |= FORCE_OPAQUE;
             alphaBucket = RtAccel.ENTITY_BUCKET_ANY_HIT;
         }
         for (int t = 0; t < 2; t++) { // one {normal+emission, tint, mat} record per triangle

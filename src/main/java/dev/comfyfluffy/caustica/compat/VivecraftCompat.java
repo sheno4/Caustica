@@ -255,8 +255,10 @@ public final class VivecraftCompat {
         boolean submitted = false;
         try {
             if (measureEmission) rt.beginHeldEmission(heldBlock);
+            if (rt != null) rt.beginVrContactHand(mainHand);
             hooks.submit.invoke(null, collector, state, camera, new PoseStack(), mainHand, !mainHand,
                     false, false, 0);
+            if (rt != null) rt.endVrContactHand(mainHand);
             submitted = true;
         } finally {
             HandAccess.heldBlockState = prior;
