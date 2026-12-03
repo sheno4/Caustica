@@ -27,7 +27,6 @@ import org.spongepowered.asm.mixin.injection.ModifyArgs;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
 
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -88,29 +87,27 @@ public abstract class VulkanBackendMixin {
 	private void caustica$addDeviceExtensions(Args args) {
 		VulkanPhysicalDevice physicalDevice = args.get(1);
 
+		// Vivecraft also adds its OpenVR extensions to this set at the createDevice call site.
 		Collection<String> requested = args.get(0);
-		var augmented = new ArrayList<>(requested);
 		for (String extension : CAUSTICA_WANTED_EXTENSIONS) {
-			if (augmented.contains(extension)) {
+			if (requested.contains(extension)) {
 				continue;
 			}
 			if (physicalDevice.hasDeviceExtension(extension)) {
-				augmented.add(extension);
+				requested.add(extension);
 				CausticaMod.LOGGER.info("Enabling device extension {} for the Caustica runtime", extension);
 			} else {
 				CausticaMod.LOGGER.warn("Device extension {} not supported by {} — upscaling will be unavailable",
 						extension, physicalDevice.deviceName());
 			}
 		}
-		VulkanDiagnostics.addDeviceFaultExtension(augmented, physicalDevice);
-		RtHdr.addDeviceExtension(augmented, physicalDevice);
-		RtDeviceBringup.addExtensions(augmented, physicalDevice);
-		args.set(0, augmented);
+		VulkanDiagnostics.addDeviceFaultExtension(requested, physicalDevice);
+		RtHdr.addDeviceExtension(requested, physicalDevice);
+		RtDeviceBringup.addExtensions(requested, physicalDevice);
 
 		caustica$addCoreDeviceFeatures(args, physicalDevice);
 		VulkanDiagnostics.addDeviceFaultFeature(args);
 		RtDeviceBringup.addFeatures(args, physicalDevice);
-		VulkanDiagnostics.logEnabledExtensions(augmented);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -165,6 +162,7 @@ public abstract class VulkanBackendMixin {
 	private static void caustica$augmentDeviceCreateInfo(Collection<String> extensions,
 			VulkanPhysicalDevice physicalDevice, Set<VulkanFeature> features,
 			CallbackInfoReturnable<VkDevice> cir, @Local VkDeviceCreateInfo deviceCreateInfo) {
+		VulkanDiagnostics.logEnabledExtensions(extensions);
 		RtDeviceBringup.reserveComputeQueue(deviceCreateInfo, physicalDevice, MemoryStack.stackGet());
 		VulkanDiagnostics.attachNvDiagnosticsConfig(deviceCreateInfo, MemoryStack.stackGet());
 	}

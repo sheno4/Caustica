@@ -31,6 +31,7 @@ import org.lwjgl.vulkan.VkQueueFamilyProperties;
 import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -485,7 +486,7 @@ public final class RtDeviceBringup {
     }
 
     /** Standalone path: add RT extension names to the (mutable) arg0 list. */
-    public static void addExtensions(List<String> augmentedExtensions, VulkanPhysicalDevice physicalDevice) {
+    public static void addExtensions(Collection<String> augmentedExtensions, VulkanPhysicalDevice physicalDevice) {
         if (!enabledByProperty() || firstUnsupportedExtension(physicalDevice) != null) {
             return;
         }
