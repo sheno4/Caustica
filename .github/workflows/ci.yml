@@ -5,6 +5,8 @@ on:
     branches:
       - main
       - caustica-main-vivecraft
+    tags:
+      - 'v*-vivecraft.*'
     paths:
       - ".github/workflows/**"
       - "build.gradle"
@@ -28,6 +30,9 @@ on:
       - "native/**"
       - "shaders/**"
       - "src/**"
+
+permissions:
+  contents: read
 
 env:
   DLSS_SDK_REF: 9981c6350dc58c0ce21f024fd65e31e851c31689 # v310.9.16
@@ -181,12 +186,81 @@ jobs:
           -PngxVendorConfig=${{ env.NGX_VENDOR_CONFIG }}
           -PngxShimConfig=${{ env.NGX_SHIM_CONFIG }}
 
+      - name: Verify bundled NGX natives
+        id: verify-jar
+        shell: bash
+        run: |
+          mapfile -t jars < <(find build/libs -maxdepth 1 -type f -name '*.jar' ! -name '*-sources.jar' ! -name '*-dev.jar')
+          if [[ ${#jars[@]} -ne 1 ]]; then
+            echo "Expected one distribution JAR, found ${#jars[@]}" >&2
+            exit 1
+          fi
+
+          entries=$(jar tf "${jars[0]}")
+          for native in \
+            'windows-x64/ngxshim\.dll' \
+            'windows-x64/nvngx_dlssd\.dll' \
+            'windows-x64/nvngx_dlssg\.dll' \
+            'linux-x64/libngxshim\.so' \
+            'linux-x64/libnvidia-ngx-dlssd\.so(\.[0-9]+)*' \
+            'linux-x64/libnvidia-ngx-dlssg\.so(\.[0-9]+)*'; do
+            if ! grep -Eq "^caustica/natives/${native}$" <<< "$entries"; then
+              echo "Missing NGX native in ${jars[0]}: $native" >&2
+              exit 1
+            fi
+          done
+          echo "jar=${jars[0]}" >> "$GITHUB_OUTPUT"
+
       - name: Upload bundled jar
         uses: actions/upload-artifact@v4
         with:
           name: caustica-bundled-jar
-          path: |
-            build/libs/*.jar
-            !build/libs/*-sources.jar
-            !build/libs/*-dev.jar
+          path: ${{ steps.verify-jar.outputs.jar }}
           if-no-files-found: error
+
+  draft-vivecraft-release:
+    name: Stage Vivecraft release JAR
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download verified JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: caustica-bundled-jar
+          path: dist
+
+      - name: Attach JAR to draft release
+        shell: bash
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=${TAG#v}
+          asset="caustica-${version}.jar"
+          jar="dist/${asset}"
+          if [[ ! -f "$jar" ]]; then
+            echo "Expected ${jar}. The tag must match mod_version in gradle.properties." >&2
+            exit 1
+          fi
+
+          if release=$(gh release view "$TAG" --json isDraft,assets 2>/dev/null); then
+            if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' <<< "$release" >/dev/null; then
+              existing=$(mktemp -d)
+              gh release download "$TAG" --pattern "$asset" --dir "$existing"
+              cmp "$jar" "$existing/$asset"
+              exit 0
+            fi
+            if ! jq -e '.isDraft' <<< "$release" >/dev/null; then
+              echo "Release ${TAG} is already published." >&2
+              exit 1
+            fi
+            gh release upload "$TAG" "$jar"
+          else
+            gh release create "$TAG" "$jar" --draft --verify-tag \
+              --title "Caustica - Vivecraft ${version}" --notes-from-tag
+          fi

@@ -77,6 +77,11 @@ cross-platform native bundle:
 ./gradlew build -PngxPlatforms=windows-x64,linux-x64
 ```
 
+For a Vivecraft release, push a `v*-vivecraft.*` tag whose version matches
+`mod_version` in `gradle.properties`. CI builds both x86-64 shims, checks that
+the JAR contains the Windows and Linux NGX libraries, and attaches that JAR to a
+GitHub draft release for review and publication.
+
 Run the Vulkan RT/DLSS-RR client with:
 
 ```bash
