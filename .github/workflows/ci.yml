@@ -218,8 +218,8 @@ jobs:
           path: ${{ steps.verify-jar.outputs.jar }}
           if-no-files-found: error
 
-  draft-vivecraft-release:
-    name: Stage Vivecraft release JAR
+  publish-vivecraft-release:
+    name: Publish Vivecraft release
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: package
     runs-on: ubuntu-latest
@@ -233,7 +233,7 @@ jobs:
           name: caustica-bundled-jar
           path: dist
 
-      - name: Attach JAR to draft release
+      - name: Publish verified JAR
         shell: bash
         env:
           GH_REPO: ${{ github.repository }}
@@ -243,24 +243,34 @@ jobs:
           version=${TAG#v}
           asset="caustica-${version}.jar"
           jar="dist/${asset}"
+          label="${asset} (CI run ${GITHUB_RUN_ID})"
           if [[ ! -f "$jar" ]]; then
             echo "Expected ${jar}. The tag must match mod_version in gradle.properties." >&2
             exit 1
           fi
 
           if release=$(gh release view "$TAG" --json isDraft,assets 2>/dev/null); then
-            if jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' <<< "$release" >/dev/null; then
+            if jq -e --arg asset "$asset" --arg label "$label" \
+              'any(.assets[]; .name == $asset and .label == $label and .state == "uploaded" and .size > 0)' \
+              <<< "$release" >/dev/null; then
+              echo "Release ${TAG} already has the JAR from this workflow run."
+            elif jq -e --arg asset "$asset" 'any(.assets[]; .name == $asset)' <<< "$release" >/dev/null; then
               existing=$(mktemp -d)
               gh release download "$TAG" --pattern "$asset" --dir "$existing"
-              cmp "$jar" "$existing/$asset"
-              exit 0
-            fi
-            if ! jq -e '.isDraft' <<< "$release" >/dev/null; then
-              echo "Release ${TAG} is already published." >&2
+              if ! cmp -s "$jar" "$existing/$asset"; then
+                echo "Release ${TAG} already contains a different ${asset}." >&2
+                exit 1
+              fi
+            elif jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release upload "$TAG" "${jar}#${label}"
+            else
+              echo "Release ${TAG} is already published without ${asset}." >&2
               exit 1
             fi
-            gh release upload "$TAG" "$jar"
+            if jq -e '.isDraft' <<< "$release" >/dev/null; then
+              gh release edit "$TAG" --draft=false
+            fi
           else
-            gh release create "$TAG" "$jar" --draft --verify-tag \
+            gh release create "$TAG" "${jar}#${label}" --verify-tag \
               --title "Caustica - Vivecraft ${version}" --notes-from-tag
           fi
