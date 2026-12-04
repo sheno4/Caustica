@@ -95,6 +95,31 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             materialHeader = ConstPtr<MaterialHeader>(pc.materialTableAddr)[epr.materialId & ENTITY_PRIM_MATERIAL_MASK];
             stochasticAlpha = (materialHeader.features & MATERIAL_FEATURE_STOCHASTIC_ALPHA) != 0u;
         }
+        // A clear dielectric texel still bounds the optical volume. Its alpha controls tint.
+        bool shadowRay = (RayFlags() & RAY_FLAG_SKIP_CLOSEST_HIT_SHADER) != 0u
+                && (payload.flags & PAYLOAD_SKY_PROBE) == 0u;
+        if (instanceKind == ENTITY_BIT && materialHeader.model == MATERIAL_DIELECTRIC) {
+            if (shadowRay) {
+                float3 tint709 = lerp(float3(1.0),
+                        srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
+                float3 tint = bt709ToAcesCg(tint709);
+                packAlbedo(payload, unpackAlbedo(payload) * tint * clamp(materialHeader.params.w, 0.0, 1.0));
+                IgnoreHit();
+            }
+            return;
+        }
+        if (instanceKind == ENTITY_BIT && materialHeader.model == MATERIAL_WATER) {
+            if (shadowRay) {
+                float3 tint = bt709ToAcesCg(
+                        srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb));
+                packAlbedo(payload, unpackAlbedo(payload)
+                        * waterShadowTransmittance(tint)
+                        * clamp(materialHeader.params.w, 0.0, 1.0));
+                recordShadowWaterCrossing(payload, mul((float3x3)ObjectToWorld3x4(), epr.normal.xyz));
+                IgnoreHit();
+            }
+            return;
+        }
         if (stochasticAlpha) {
             uint salt = pid * 1664525u
                     ^ (InstanceID() & IDX_MASK) * 1013904223u
@@ -103,28 +128,6 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                 IgnoreHit();
             }
         } else if (texel.a < ENTITY_ALPHA_CUTOFF) {
-            IgnoreHit();
-        }
-
-        // Radiance rays accept the surface and continue to closest-hit. Shadow rays use the same material
-        // model here so entity dielectrics transmit instead of becoming opaque shadow blockers.
-        // Sky probes skip closest-hit like shadows, but accept the same interfaces as radiance rays.
-        bool shadowRay = (RayFlags() & RAY_FLAG_SKIP_CLOSEST_HIT_SHADER) != 0u
-                && (payload.flags & PAYLOAD_SKY_PROBE) == 0u;
-        if (instanceKind == ENTITY_BIT && shadowRay && materialHeader.model == MATERIAL_DIELECTRIC) {
-            float3 tint709 = lerp(float3(1.0),
-                    srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
-            float3 tint = bt709ToAcesCg(tint709);
-            packAlbedo(payload, unpackAlbedo(payload) * tint * clamp(materialHeader.params.w, 0.0, 1.0));
-            IgnoreHit();
-        }
-        if (instanceKind == ENTITY_BIT && shadowRay && materialHeader.model == MATERIAL_WATER) {
-            float3 tint = bt709ToAcesCg(
-                    srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb));
-            packAlbedo(payload, unpackAlbedo(payload)
-                    * waterShadowTransmittance(tint)
-                    * clamp(materialHeader.params.w, 0.0, 1.0));
-            recordShadowWaterCrossing(payload, mul((float3x3)ObjectToWorld3x4(), epr.normal.xyz));
             IgnoreHit();
         }
         return;

@@ -186,7 +186,7 @@ public void setTransmissionGuide(float3 hitCamRel, float3 motionPrev, float3 nor
 public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
                               float3 surfaceBiasNormal, MediumStack medium, float rayBias,
                               float rayConeWidth, float rayConeSpread, float3 guideFilter,
-                              bool viewModelPath) {
+                              bool viewModelPath, bool cameraTransmission) {
     if (dot(transmittedDir, transmittedDir) <= 0.0) return;
 
     float3 direction = normalize(transmittedDir);
@@ -196,9 +196,10 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
     // The camera interface consumed bounce 0; the remaining configured bounce budget is the natural
     // cap for deterministic guide crossings too.
     for (uint crossing = 0u; crossing < worldPush.maxBounces; ++crossing) {
-        traceGuide(vrScene ? secondaryRadianceCullMask(viewModelPath, true) : cameraCullMask(),
-                ro, RAY_TMIN, direction, 10000.0,
-                rayConeWidth, rayConeSpread);
+        uint mask = vrScene && !cameraTransmission
+                ? secondaryRadianceCullMask(viewModelPath, true) : cameraCullMask();
+        traceGuide(mask, ro, cameraTransmission ? 0.0 : RAY_TMIN, direction, 10000.0,
+                rayConeWidth, rayConeSpread, cameraTransmission);
         if (payload.hitT <= 0.0) {
             setTransmissionGuide((ro + direction * 1.0e6) - worldPush.camOffset,
                     float3(0.0, 0.0, 0.0), float3(0.0, 0.0, 0.0), 1.0,
@@ -206,6 +207,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
             return;
         }
 
+        if (cameraTransmission) guideFilter *= exp(-medium.current.extinction * payload.hitT);
         uint material = payloadMaterial();
         float3 interfacePos = ro + direction * payload.hitT;
         if (material == MATERIAL_OPAQUE || material == MATERIAL_PARTICLE) {
@@ -247,7 +249,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
                     interfaceNormal, 0.0, float3(0.0, 0.0, 0.0), false);
             return;
         }
-        if (!isWater && entering) {
+        if (!cameraTransmission && !isWater && entering) {
             guideFilter *= payloadAlbedo();
         }
         if (entering) {

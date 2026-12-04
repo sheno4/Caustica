@@ -422,12 +422,9 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         capture.currentTexSlot = sprite != null
                 ? RtEntityTextures.INSTANCE.slotForAtlas(sprite.atlasLocation())
                 : 0;
-        // Baked item quads retain the block model's material layer. Mirror terrain's classification so
-        // dropped and held translucent block items (glass, ice, etc.) use the thin-dielectric variant
-        // instead of the opaque DEFAULT variant. Held block state supplies the world material profile
-        // and emission strength, while the submitted layer defines coverage.
-        boolean transmissive = q.materialInfo().layer() == ChunkSectionLayer.TRANSLUCENT;
-        capture.currentAlphaBucket = alphaBucket(q.materialInfo().layer(), false);
+        var layer = q.materialInfo().layer();
+        boolean transmissive = itemTransmits(state, sprite, layer);
+        capture.currentAlphaBucket = alphaBucket(layer, transmissive);
         if (state != null) {
             setBlockSpriteMaterial(sprite, state, transmissive, false);
         } else {
@@ -438,6 +435,15 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         float emission = state != null ? state.getLightEmission() / 15f : 0f;
         capture.addBakedQuad(pose, q, tintColor(q.materialInfo().tintIndex(), tintLayers), emission);
         heldEmission.includeQuad(capture, sprite);
+    }
+
+    private static boolean itemTransmits(BlockState state, TextureAtlasSprite sprite, ChunkSectionLayer layer) {
+        if (layer == ChunkSectionLayer.TRANSLUCENT) return true;
+        if (state == null || sprite == null) return false;
+        // Generated block items can use cutout even for the placed block's translucent pane sprite.
+        BlockStateModel model = Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state);
+        return model != null && model.hasMaterialFlag(BakedQuad.FLAG_TRANSLUCENT)
+                && model.particleMaterial().sprite() == sprite;
     }
 
     /** Resolve block-atlas geometry through the same immutable material snapshot as terrain. */
@@ -910,10 +916,11 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         capture.currentTexSlot = RtEntityTextures.INSTANCE.slotForAtlas(quad.atlas().getTextureLocation());
         // Chunk-layer translucency denotes a block-derived dielectric; a blended item render type denotes
         // ordinary stochastic alpha when the quad did not come from such a layer.
-        boolean transmissive = quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT;
+        boolean transmissive = itemMesh ? itemTransmits(state, sprite, quad.chunkLayer())
+                : quad.chunkLayer() == ChunkSectionLayer.TRANSLUCENT;
         boolean stochasticAlpha = itemMesh && !transmissive && quad.itemRenderType() != null
                 && quad.itemRenderType().hasBlending();
-        capture.currentAlphaBucket = alphaBucket(quad.chunkLayer(), stochasticAlpha);
+        capture.currentAlphaBucket = alphaBucket(quad.chunkLayer(), transmissive || stochasticAlpha);
         if (state != null) {
             setBlockSpriteMaterial(sprite, state, transmissive, stochasticAlpha);
         } else {

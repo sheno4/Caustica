@@ -167,6 +167,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     // would be a double-counted firefly. Reset true on every specular/water bounce, false on a diffuse one.
     bool showCelestial = seg.showCelestial;
     bool viewModelPath = seg.viewModelPath;
+    bool cameraTransmission = seg.cameraTransmission;
+    uint insideHeldSlots = seg.insideHeldSlots;
     bool viewModelDiffuseSegment = false;
     uint diffuseArmMask = 0u;
     bool skipDiffuseSky = false;
@@ -187,7 +189,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         // closest-hit for dielectric handling. Geometry is double-sided; the chit flips the normal.
         if (bounce != 0 || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool directView = bounce == 0;
-            uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
+            // A transmitted camera ray sees the real tracked meshes. Internal reflections keep that
+            // geometry until the ray crosses back out of the enclosing held glass.
+            bool cameraGeometry = directView || cameraTransmission || insideHeldSlots != 0u;
+            uint mask = cameraGeometry ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
             if (viewModelDiffuseSegment || skipDiffuseSky) mask = shadowCullMask(true);
             mask |= diffuseArmMask;
 #ifdef CAUSTICA_ENABLE_EXT_SER
@@ -195,10 +200,10 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
             traceRadianceReordered(mask, ro, 0.0, rd, 10000.0,
                                    showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
-                                   directView, excludedHeldSlots, skipDiffuseSky);
+                                   cameraGeometry, excludedHeldSlots & ~insideHeldSlots, skipDiffuseSky);
 #else
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
-                          directView, excludedHeldSlots, skipDiffuseSky);
+                          cameraGeometry, excludedHeldSlots & ~insideHeldSlots, skipDiffuseSky);
 #endif
         }
         if (payload.hitT < 0.0) {
@@ -305,6 +310,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             if (chooseReflection) {
                 rd = reflect(rd, n);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, SURF_BIAS);
+                cameraTransmission = false;
                 // Keep the reflected source excluded through later specular and transmitted legs.
                 excludedHeldSlots |= heldSlot;
             } else {
@@ -321,6 +327,9 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                     mediumPush(medium, entered);
                 } else {
                     mediumPop(medium);
+                }
+                if (!isWater && trackedHit) {
+                    insideHeldSlots = crossTrackedDielectric(insideHeldSlots, heldSlot, entering);
                 }
             }
             showCelestial = true; // specular interface: the continuation ray may see the sun/moon disc
@@ -379,6 +388,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             throughput *= albedo;
             ro = hitPos + n * SURF_BIAS;
             rd = cosineDir(n, seed);
+            cameraTransmission = false;
             excludedHeldSlots = 0u;
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
@@ -522,6 +532,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             if (trackedHit && dot(biasNormal, l) <= 0.0) break;
             ro = p;
             rd = l;
+            cameraTransmission = false;
             excludedHeldSlots |= heldSlot;
             showCelestial = true; // specular lobe: this ray is a (glossy) mirror — show the disc
         } else {
@@ -529,6 +540,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             ro = p;
             rd = cosineDir(n, seed);
             if (trackedHit && dot(biasNormal, rd) <= 0.0) break;
+            cameraTransmission = false;
             excludedHeldSlots = 0u;
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
@@ -561,10 +573,9 @@ void main() {
     uint pixelIndex = dispatchIndex.y * dimensions.x + dispatchIndex.x;
     ConstPtr<PackedPathSegment> queue = ConstPtr<PackedPathSegment>(pc.pathQueueAddr);
 
-    // Water's reflected and refracted radiance depends on the angular footprint. Each layer's
-    // temporal reconstruction needs water traced at its own projection, jitter and footprint.
+    // Water and tracked glass need independent radiance and motion at each layer's projection.
     if ((worldPush.flags & 32u) != 0u
-            && (queue[pixelIndex].pathFlags & PATH_PRIMARY_VR_WATER) == 0u) {
+            && (queue[pixelIndex].pathFlags & (PATH_PRIMARY_VR_WATER | PATH_PRIMARY_VR_HELD_GLASS)) == 0u) {
         float2 size = float2(dimensions);
         float2 uv = (float2(pix) + 0.5) / size + worldPush.jitter / size;
         float4x4 wideToInset = worldPush.wideToInset;

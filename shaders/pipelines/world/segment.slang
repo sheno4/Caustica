@@ -27,11 +27,14 @@ public struct PathSegment {
     public bool showCelestial;
     public bool viewModelPath;
     public uint excludedHeldSlots;
+    public bool cameraTransmission;
+    public uint insideHeldSlots;
 };
 
 public PathSegment makePathSegment(float3 ro, float3 rd, float3 throughput, MediumStack medium,
                             float rayConeWidth, float rayConeSpread, uint seed,
-                            int bounce, bool showCelestial, bool viewModelPath, uint excludedHeldSlots = 0u) {
+                            int bounce, bool showCelestial, bool viewModelPath, uint excludedHeldSlots = 0u,
+                            bool cameraTransmission = false, uint insideHeldSlots = 0u) {
     PathSegment s;
     s.ro = ro;
     s.rd = rd;
@@ -44,6 +47,8 @@ public PathSegment makePathSegment(float3 ro, float3 rd, float3 throughput, Medi
     s.showCelestial = showCelestial;
     s.viewModelPath = viewModelPath;
     s.excludedHeldSlots = excludedHeldSlots;
+    s.cameraTransmission = cameraTransmission;
+    s.insideHeldSlots = insideHeldSlots;
     return s;
 }
 // field is a uint, so Std430DataLayout gives this an exact 48-byte stride.
@@ -62,6 +67,9 @@ public struct PackedPathSegment {
 
 public static const uint PATH_NO_NEXT = 0xffffffffu;
 public static const uint PATH_PRIMARY_VR_WATER = 1u << 14u;
+public static const uint PATH_CAMERA_TRANSMISSION = 1u << 15u;
+public static const uint PATH_INSIDE_HELD_SHIFT = 16u;
+public static const uint PATH_PRIMARY_VR_HELD_GLASS = 1u << 18u;
 
 public float2 octEncode(float3 direction) {
     float3 n = direction / max(abs(direction.x) + abs(direction.y) + abs(direction.z), 1.0e-20);
@@ -126,7 +134,9 @@ public PackedPathSegment packPathSegment(PathSegment seg, uint nextRecord) {
             | (seg.medium.current.water ? 1u << 9u : 0u)
             | (seg.medium.outer.water ? 1u << 10u : 0u)
             | (seg.viewModelPath ? 1u << 11u : 0u)
-            | ((seg.excludedHeldSlots & HELD_SLOT_MASK) << 12u);
+            | ((seg.excludedHeldSlots & HELD_SLOT_MASK) << 12u)
+            | (seg.cameraTransmission ? PATH_CAMERA_TRANSMISSION : 0u)
+            | ((seg.insideHeldSlots & HELD_SLOT_MASK) << PATH_INSIDE_HELD_SHIFT);
     p.nextRecord = nextRecord;
     return p;
 }
@@ -148,7 +158,9 @@ public PathSegment unpackPathSegment(PackedPathSegment p) {
     return makePathSegment(p.ro, octDecode(unpackUnorm16x2(p.rd)),
             unpackRgb9e5(p.throughput), medium, cone.x, cone.y, p.seed,
             int(p.pathFlags & 15u), (p.pathFlags & (1u << 8u)) != 0u,
-            (p.pathFlags & (1u << 11u)) != 0u, (p.pathFlags >> 12u) & HELD_SLOT_MASK);
+            (p.pathFlags & (1u << 11u)) != 0u, (p.pathFlags >> 12u) & HELD_SLOT_MASK,
+            (p.pathFlags & PATH_CAMERA_TRANSMISSION) != 0u,
+            (p.pathFlags >> PATH_INSIDE_HELD_SHIFT) & HELD_SLOT_MASK);
 }
 
 // Walk only the visually-primary dielectric chain. The terminal non-dielectric/miss trace is repeated

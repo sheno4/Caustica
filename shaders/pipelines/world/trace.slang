@@ -161,6 +161,10 @@ public bool isTrackedViewModel(bool viewModelHit) {
     return viewModelHit && trackedGeometryMask() != 0u;
 }
 
+public uint crossTrackedDielectric(uint insideSlots, uint heldSlot, bool entering) {
+    return entering ? insideSlots | heldSlot : insideSlots & ~heldSlot;
+}
+
 // Desktop viewmodels have their own depth layer. The short-circuit still returns the shared material
 // payload, including geometry, motion, and optical properties for the subsequent integrator.
 public bool traceForegroundViewModel(float3 ro, float3 rd, float2 ndc, float coneWidth, float coneSpread) {

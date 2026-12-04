@@ -28,7 +28,8 @@ public PathSegment tracePrimary(PathSegment seg,
                                 uint splitRecord,
                                 float2 ndc,
                                 out uint nextRecord,
-                                out bool primaryVrWater) {
+                                out bool primaryVrWater,
+                                out bool primaryVrHeldGlass) {
     float3 ro = seg.ro;
     float3 rd = seg.rd;
     float3 throughput = seg.throughput;
@@ -40,17 +41,20 @@ public PathSegment tracePrimary(PathSegment seg,
     bool waterWaves = (worldPush.flags & 16u) != 0u;
     nextRecord = PATH_NO_NEXT;
     primaryVrWater = false;
+    primaryVrHeldGlass = false;
 
     {
         int bounce = seg.bounce;
         PathSegment terminal = makePathSegment(ro, rd, throughput, medium,
                                                rayConeWidth, rayConeSpread, seed, bounce,
-                                               showCelestial, seg.viewModelPath, seg.excludedHeldSlots);
+                                               showCelestial, seg.viewModelPath, seg.excludedHeldSlots,
+                                               seg.cameraTransmission, seg.insideHeldSlots);
         bool directView = bounce == 0;
         if (!directView || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
-            uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(seg.viewModelPath, showCelestial);
+            bool cameraGeometry = directView || seg.cameraTransmission || seg.insideHeldSlots != 0u;
+            uint mask = cameraGeometry ? cameraCullMask() : secondaryRadianceCullMask(seg.viewModelPath, showCelestial);
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
-                          directView, seg.excludedHeldSlots);
+                          cameraGeometry, seg.excludedHeldSlots & ~seg.insideHeldSlots);
         }
 
         if (payload.hitT < 0.0) {
@@ -122,7 +126,11 @@ public PathSegment tracePrimary(PathSegment seg,
 
         bool isWater = material == MATERIAL_WATER;
         primaryVrWater = bounce == 0 && isWater && (worldPush.flags & VR_EYE_VIEW) != 0u;
+        bool trackedGlass = !isWater && isTrackedViewModel(viewModelHit);
+        primaryVrHeldGlass = bounce == 0 && trackedGlass;
         bool entering = payloadDielectricEntering();
+        uint insideTransmittedSlots = trackedGlass
+                ? crossTrackedDielectric(seg.insideHeldSlots, heldSlot, entering) : seg.insideHeldSlots;
         float3 geometricNormal = n;
         float3 previousNormal = n;
         if (isWater && waterWaves) {
@@ -176,8 +184,8 @@ public PathSegment tracePrimary(PathSegment seg,
                 }
                 resolveTransmissionGuide(hitPos, transmittedDir, geometricNormal,
                         guideMedium, transmitBias, rayConeWidth, rayConeSpread,
-                        !isWater && entering
-                                ? payloadAlbedo() : float3(1.0, 1.0, 1.0), viewModelPath);
+                        !seg.cameraTransmission && !isWater && entering
+                                ? payloadAlbedo() : float3(1.0, 1.0, 1.0), viewModelPath, seg.cameraTransmission);
             }
         }
 
@@ -200,7 +208,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), transmittedMedium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots);
+                    true, viewModelPath, seg.excludedHeldSlots, seg.cameraTransmission, insideTransmittedSlots);
             queue[splitRecord] = packPathSegment(deferred, PATH_NO_NEXT);
             nextRecord = splitRecord;
             float3 reflectedDir = reflect(rd, n);
@@ -208,7 +216,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed ^ 0xa511e9b3u, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots | heldSlot);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, seg.insideHeldSlots);
             return reflected;
         }
 
@@ -220,7 +228,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots | heldSlot);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, seg.insideHeldSlots);
         } else {
             float3 deferredDir = normalize(transmittedDir);
             if (entering) {
@@ -232,7 +240,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots);
+                    true, viewModelPath, seg.excludedHeldSlots, seg.cameraTransmission, insideTransmittedSlots);
         }
         return continuation;
     }
@@ -266,13 +274,15 @@ void main() {
 
     seed = pcg(seed);
     PathSegment current = makePathSegment(origin, dir, float3(1.0, 1.0, 1.0),
-            cameraMedium, 0.0, rayConeSpread, seed, 0, true, false);
+            cameraMedium, 0.0, rayConeSpread, seed, 0, true, false, 0u, (worldPush.flags & VR_EYE_VIEW) != 0u);
     uint nextRecord;
     bool primaryVrWater;
+    bool primaryVrHeldGlass;
     PathSegment terminal = tracePrimary(
-            current, queue, splitRecord, jndc, nextRecord, primaryVrWater);
+            current, queue, splitRecord, jndc, nextRecord, primaryVrWater, primaryVrHeldGlass);
     PackedPathSegment firstRecord = packPathSegment(terminal, nextRecord);
     if (primaryVrWater) firstRecord.pathFlags |= PATH_PRIMARY_VR_WATER;
+    if (primaryVrHeldGlass) firstRecord.pathFlags |= PATH_PRIMARY_VR_HELD_GLASS;
     queue[pixelIndex] = firstRecord;
 
     writeGuides(pix, dir, jndc, size, rayConeSpread, primaryVrWater);
