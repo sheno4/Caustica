@@ -39,6 +39,8 @@ public struct SpecSurface {
     public bool viewModel;
     public uint excludedHeldSlots;
     public bool insideHeldGlass;
+    public bool transmittedWater;
+    public float3 transmittedIncident;
 };
 public static SpecSurface gv_spec = {};
 
@@ -57,6 +59,8 @@ public SpecSurface makeSpecSurface(float3 camRel, float3 normal, float3 previous
     s.viewModel = false;
     s.excludedHeldSlots = 0u;
     s.insideHeldGlass = false;
+    s.transmittedWater = false;
+    s.transmittedIncident = float3(0.0);
     return s;
 }
 
@@ -89,21 +93,26 @@ float2 historyMotion(float4 previousClip, float2 currentNdc, float2 size) {
     return clamp(motion, float2(-HALF_MAX), float2(HALF_MAX));
 }
 
-// Previous-frame screen position of a planar reflection. The reflected image of a world point P seen
-// in a planar reflector is the MIRROR image V = mirror(P) across the surface plane: the eye sees V
-// along a straight line, so the reflection appears at proj(V). Project the mirror image directly.
-// Gotcha: intersecting a reflection ray with the surface plane divides by dot(mirrorDir, n), which
-// explodes at grazing angles and produces non-zero MV in a static scene. Mirroring is division-free, so
-// static MV is bit-exact zero at any incidence. The reflector is assumed static (terrain / water);
-// reflectedMotionPrev carries the reflected content's own displacement.
+float3 mirrorPosition(float3 point, float3 planePoint, float3 normal) {
+    return point - 2.0 * normal * dot(point - planePoint, normal);
+}
+
+// A feature seen through glass arrives along the original eye ray at approximately this depth.
+// Keeping that ray direction gives stable reprojection under rotation. Depth approximates parallax.
+float3 apparentCameraPosition(float3 worldPosition, float3 eyeDirection) {
+    float3 cameraRelative = worldPosition - worldPush.camOffset;
+    return eyeDirection * max(dot(cameraRelative, eyeDirection), RAY_TMIN);
+}
+
+// Project the reflected object's virtual image without a ray-plane division at grazing angles.
 float4 previousReflectionClip(float3 surfacePos, float3 surfaceNormal, float3 surfaceMotionPrev,
-                             float3 reflectedWorldPos, float3 reflectedMotionPrev) {
+                             float3 reflectedWorldPos, float3 reflectedMotionPrev, float3 opticalOffset) {
     float3 n = normalize(surfaceNormal); // mirror(P) is orientation-independent, so no viewer flip needed
     float3 previousSurfacePos = surfacePos - surfaceMotionPrev;
     float3 prevHit = reflectedWorldPos - reflectedMotionPrev;
-    float3 mirroredHit = prevHit - 2.0 * n * dot(prevHit - previousSurfacePos, n);
+    float3 mirroredHit = mirrorPosition(prevHit, previousSurfacePos, n);
     return mul(worldPush.prevViewProj,
-               float4(mirroredHit - worldPush.camOffset + worldPush.camDelta, 1.0));
+               float4(mirroredHit - worldPush.camOffset + worldPush.camDelta + opticalOffset, 1.0));
 }
 
 // Reflection guides remain owned by the physical foreground interface even when transmission later
@@ -123,7 +132,9 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
 
     float3 surfacePos = surface.camRel + worldPush.camOffset;
     float3 n = normalize(surface.normal);
-    float3 specDir = reflect(primaryDir, n);
+    float3 incident = surface.transmittedWater ? surface.transmittedIncident : primaryDir;
+    bool stereoWater = primaryVrWater || surface.transmittedWater;
+    float3 specDir = reflect(incident, n);
 
     // Pass A stops radiance traversal at the first split, so reflection motion keeps one dedicated,
     // deterministic guide probe.
@@ -138,7 +149,7 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
     float3 reflectedHit;
     float3 reflectedMotionPrev;
     if (payload.hitT > 0.0) {
-        reflectedHit = surfacePos + specDir * payload.hitT;
+        reflectedHit = (surface.transmittedWater ? specOrigin : surfacePos) + specDir * payload.hitT;
         uint reflectedMaterial = payloadMaterial();
         // Closest-hit writes motionPrev for every material. Terrain/water are zero; dynamic opaque and
         // dielectric entities carry their per-vertex/object displacement.
@@ -156,7 +167,7 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
             }
         }
     } else {
-        if (primaryVrWater) {
+        if (stereoWater) {
             // Infinite reflected sky has rotation but no translational parallax.
             float4 previousClip = mul(worldPush.prevViewProj, float4(primaryDir, 0.0));
             return historyMotion(previousClip, currentNdc, size);
@@ -166,11 +177,16 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
     }
     // A wave tangent is valid locally at this hit. Reuse it to estimate camera parallax in VR;
     // rotating the whole virtual image by its phase delta makes distant reflections slide.
-    float3 previousN = !primaryVrWater && length(surface.previousNormal) >= 0.5
+    float3 previousN = !stereoWater && length(surface.previousNormal) >= 0.5
             ? normalize(surface.previousNormal) : n;
+    float3 opticalOffset = float3(0.0);
+    if (surface.transmittedWater) {
+        float3 mirroredHit = mirrorPosition(reflectedHit, surfacePos, n);
+        opticalOffset = apparentCameraPosition(mirroredHit, primaryDir) - (mirroredHit - worldPush.camOffset);
+    }
     float4 previousClip = previousReflectionClip(
             surfacePos, previousN, surface.motionPrev,
-            reflectedHit, reflectedMotionPrev);
+            reflectedHit, reflectedMotionPrev, opticalOffset);
     return historyMotion(previousClip, currentNdc, size);
 }
 
@@ -187,7 +203,7 @@ public void setTransmissionGuide(float3 hitCamRel, float3 motionPrev, float3 nor
 
 // Deterministic ordinary guide behind the first transmitted interface. This is guide-only work:
 // radiance reflection/transmission continuations are queued at the first split and traced by Pass B.
-public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
+public void resolveTransmissionGuide(float3 surfacePos, float3 primaryDir, float3 transmittedDir,
                               float3 surfaceBiasNormal, MediumStack medium, float rayBias,
                               float rayConeWidth, float rayConeSpread, float3 guideFilter,
                               bool viewModelPath, bool cameraTransmission) {
@@ -196,6 +212,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
     float3 direction = normalize(transmittedDir);
     float3 ro = offsetSurfaceOrigin(surfacePos, surfaceBiasNormal, direction, rayBias);
     bool vrScene = trackedGeometryMask() != 0u || (worldPush.flags & VR_AVATAR_PRESENT) != 0u;
+    bool stereoEye = (worldPush.flags & VR_EYE_VIEW) != 0u;
 
     // The camera interface consumed bounce 0; the remaining configured bounce budget is the natural
     // cap for deterministic guide crossings too.
@@ -212,6 +229,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
         }
 
         if (cameraTransmission) guideFilter *= exp(-medium.current.extinction * payload.hitT);
+        rayConeWidth = max(rayConeWidth + rayConeSpread * payload.hitT, RAY_CONE_MIN_WIDTH);
         uint material = payloadMaterial();
         float3 interfacePos = ro + direction * payload.hitT;
         if (material == MATERIAL_OPAQUE || material == MATERIAL_PARTICLE) {
@@ -232,6 +250,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
         bool isWater = material == MATERIAL_WATER;
         bool heldFilter = payloadHeldDielectric();
         bool entering = payloadDielectricEntering();
+        bool viewModelInterface = payloadViewModel();
         float3 geometricNormal = normalize(payloadNormal());
         float3 interfaceNormal = geometricNormal;
         if (isWater && (worldPush.flags & 16u) != 0u) {
@@ -246,6 +265,19 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
         Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0),
                                                payloadAlbedo(), transmission, heldFilter);
         float etaT = entering ? entered.ior : medium.outer.ior;
+        if (stereoEye && isWater) {
+            // RR follows the same water layer when seen through glass as when seen directly.
+            float3 surfaceMotion = payload.motionPrev;
+            float fresnel = fresnelDielectric(saturate(dot(-direction, interfaceNormal)), medium.current.ior, etaT);
+            setTransmissionGuide(apparentCameraPosition(interfacePos, primaryDir), surfaceMotion,
+                                 interfaceNormal, 0.0, float3(0.0), false);
+            gv_spec = makeSpecSurface(interfacePos - worldPush.camOffset, interfaceNormal, interfaceNormal,
+                                      geometricNormal, surfaceMotion, 0.0, guideFilter * fresnel);
+            gv_spec.viewModel = viewModelInterface;
+            gv_spec.transmittedWater = true;
+            gv_spec.transmittedIncident = direction;
+            return;
+        }
         float3 nextDirection = refract(direction, interfaceNormal, medium.current.ior / etaT);
         if (dot(nextDirection, nextDirection) <= 0.0) {
             // Never let a TIR reflection become ordinary diffuse/depth.

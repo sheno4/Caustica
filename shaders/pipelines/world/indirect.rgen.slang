@@ -579,7 +579,8 @@ void main() {
 
     // Water and tracked glass need independent radiance and motion at each layer's projection.
     if ((worldPush.flags & 32u) != 0u
-            && (queue[pixelIndex].pathFlags & (PATH_PRIMARY_VR_WATER | PATH_PRIMARY_VR_HELD_GLASS)) == 0u) {
+            && (queue[pixelIndex].pathFlags
+                & (PATH_PRIMARY_VR_WATER | PATH_PRIMARY_VR_HELD_GLASS | PATH_TRANSMITTED_VR_WATER)) == 0u) {
         float2 size = float2(dimensions);
         float2 uv = (float2(pix) + 0.5) / size + worldPush.jitter / size;
         float4x4 wideToInset = worldPush.wideToInset;

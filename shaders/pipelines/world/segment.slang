@@ -70,6 +70,7 @@ public static const uint PATH_PRIMARY_VR_WATER = 1u << 14u;
 public static const uint PATH_CAMERA_TRANSMISSION = 1u << 15u;
 public static const uint PATH_INSIDE_HELD_SHIFT = 16u;
 public static const uint PATH_PRIMARY_VR_HELD_GLASS = 1u << 18u;
+public static const uint PATH_TRANSMITTED_VR_WATER = 1u << 19u;
 
 public float2 octEncode(float3 direction) {
     float3 n = direction / max(abs(direction.x) + abs(direction.y) + abs(direction.z), 1.0e-20);

@@ -196,7 +196,7 @@ public PathSegment tracePrimary(PathSegment seg,
                 float3 guideTint = !cameraTransmission && !isWater && !heldFilter && entering
                         ? tint : transmittedTint;
                 if (startedInsideGlass) guideTint *= segmentFilter;
-                resolveTransmissionGuide(hitPos, transmittedDir, geometricNormal,
+                resolveTransmissionGuide(hitPos, rd, transmittedDir, geometricNormal,
                         guideMedium, transmitBias, rayConeWidth, rayConeSpread,
                         guideTint, viewModelPath, cameraTransmission);
             }
@@ -296,6 +296,7 @@ void main() {
     PackedPathSegment firstRecord = packPathSegment(terminal, nextRecord);
     if (primaryVrWater) firstRecord.pathFlags |= PATH_PRIMARY_VR_WATER;
     if (primaryVrHeldGlass) firstRecord.pathFlags |= PATH_PRIMARY_VR_HELD_GLASS;
+    if (gv_spec.transmittedWater) firstRecord.pathFlags |= PATH_TRANSMITTED_VR_WATER;
     queue[pixelIndex] = firstRecord;
 
     writeGuides(pix, dir, jndc, size, rayConeSpread, primaryVrWater);
