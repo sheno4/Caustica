@@ -38,6 +38,7 @@ public struct SpecSurface {
     public float3 albedo;         // specular albedo fed to DLSS-RR for demodulation (0 = pure diffuse)
     public bool viewModel;
     public uint excludedHeldSlots;
+    public bool insideHeldGlass;
 };
 public static SpecSurface gv_spec = {};
 
@@ -55,6 +56,7 @@ public SpecSurface makeSpecSurface(float3 camRel, float3 normal, float3 previous
     s.albedo = albedo;
     s.viewModel = false;
     s.excludedHeldSlots = 0u;
+    s.insideHeldGlass = false;
     return s;
 }
 
@@ -125,12 +127,14 @@ public float2 resolveSpecularGuides(SpecSurface surface, float3 primaryDir,
 
     // Pass A stops radiance traversal at the first split, so reflection motion keeps one dedicated,
     // deterministic guide probe.
-    uint reflectionMask = secondaryRadianceCullMask(surface.viewModel, true);
+    uint reflectionMask = surface.insideHeldGlass ? cameraTransmissionCullMask()
+            : secondaryRadianceCullMask(surface.viewModel, true);
     float3 specOrigin = offsetSurfaceOrigin(surfacePos, surface.biasNormal, specDir, SURF_BIAS);
     traceGuide(reflectionMask, specOrigin,
             RAY_TMIN, specDir, 10000.0,
             max(length(surface.camRel) * primaryConeSpread, RAY_CONE_MIN_WIDTH),
-            max(primaryConeSpread, RAY_CONE_MIN_SPREAD), false, surface.excludedHeldSlots);
+            max(primaryConeSpread, RAY_CONE_MIN_SPREAD), surface.insideHeldGlass,
+            surface.insideHeldGlass ? 0u : surface.excludedHeldSlots);
     float3 reflectedHit;
     float3 reflectedMotionPrev;
     if (payload.hitT > 0.0) {

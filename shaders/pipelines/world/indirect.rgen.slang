@@ -226,6 +226,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
         // to every hit reached while inside a volume dielectric (its own exit face, or whatever content
         // lies within it), shifting the transmitted radiance with distance. Air's extinction is zero, so
         // the ordinary case costs one comparison.
+        initializeCameraGlass(bounce, medium, throughput, insideHeldSlots);
         if (any(medium.current.extinction > 0.0)) {
             throughput *= exp(-medium.current.extinction * payload.hitT);
         }

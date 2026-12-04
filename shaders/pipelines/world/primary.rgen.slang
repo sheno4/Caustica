@@ -119,9 +119,13 @@ public PathSegment tracePrimary(PathSegment seg,
 
         // This hit is consumed in pass A, so carry its travelled-medium absorption and cone growth into
         // the record for the next trace. The terminal hit above is deliberately not consumed here.
+        uint insideHeldSlots = seg.insideHeldSlots;
+        float3 segmentFilter = float3(1.0);
+        bool startedInsideGlass = initializeCameraGlass(bounce, medium, segmentFilter, insideHeldSlots);
         if (any(medium.current.extinction > 0.0)) {
-            throughput *= exp(-medium.current.extinction * payload.hitT);
+            segmentFilter *= exp(-medium.current.extinction * payload.hitT);
         }
+        throughput *= segmentFilter;
         rayConeWidth = max(rayConeWidth + rayConeSpread * max(payload.hitT, 0.0),
                            RAY_CONE_MIN_WIDTH);
 
@@ -133,7 +137,7 @@ public PathSegment tracePrimary(PathSegment seg,
         primaryVrHeldGlass = directView && viewModelGlass && (worldPush.flags & VR_EYE_VIEW) != 0u;
         bool entering = payloadDielectricEntering();
         uint insideTransmittedSlots = viewModelGlass
-                ? crossTrackedDielectric(seg.insideHeldSlots, heldSlot, entering) : seg.insideHeldSlots;
+                ? crossTrackedDielectric(insideHeldSlots, heldSlot, entering) : insideHeldSlots;
         float3 geometricNormal = n;
         float3 previousNormal = n;
         if (isWater && waterWaves) {
@@ -179,6 +183,7 @@ public PathSegment tracePrimary(PathSegment seg,
                                       gv_rough, float3(F, F, F));
             gv_spec.viewModel = viewModelHit;
             gv_spec.excludedHeldSlots = heldSlot;
+            gv_spec.insideHeldGlass = startedInsideGlass && viewModelGlass;
             // The stereo water guide tracks the actual interface. The bottom is reached through
             // refraction and its direct projection does not describe the water pixel's motion.
             if (!primaryVrWater && dot(transmittedDir, transmittedDir) > 0.0) {
@@ -190,6 +195,7 @@ public PathSegment tracePrimary(PathSegment seg,
                 }
                 float3 guideTint = !cameraTransmission && !isWater && !heldFilter && entering
                         ? tint : transmittedTint;
+                if (startedInsideGlass) guideTint *= segmentFilter;
                 resolveTransmissionGuide(hitPos, transmittedDir, geometricNormal,
                         guideMedium, transmitBias, rayConeWidth, rayConeSpread,
                         guideTint, viewModelPath, cameraTransmission);
@@ -223,7 +229,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed ^ 0xa511e9b3u, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, seg.insideHeldSlots);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, insideHeldSlots);
             return reflected;
         }
 
@@ -235,7 +241,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, seg.insideHeldSlots);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot, false, insideHeldSlots);
         } else {
             float3 deferredDir = normalize(transmittedDir);
             if (entering) {

@@ -94,3 +94,19 @@ public Medium makeDielectricMedium(bool isWater, float ior, float3 tint, float t
     m.water = isWater;
     return m;
 }
+
+// An outward first glass hit means the eye ray started inside that volume, including when the
+// near plane clipped its entry face. The camera's seeded water or air is the surrounding medium.
+public bool initializeCameraGlass(int bounce, inout MediumStack medium,
+                                  inout float3 filter, inout uint insideHeldSlots) {
+    if (bounce != 0 || payloadMaterial() != MATERIAL_DIELECTRIC || payloadDielectricEntering()) {
+        return false;
+    }
+    bool heldFilter = payloadHeldDielectric();
+    float3 tint = payloadAlbedo();
+    float transmission = payloadTransmission();
+    mediumPush(medium, makeDielectricMedium(false, max(payloadIor(), 1.0), tint, transmission, heldFilter));
+    if (heldFilter) filter *= dielectricTransmittance(tint, transmission);
+    if (payloadViewModel()) insideHeldSlots |= payloadHeldSlot();
+    return true;
+}
