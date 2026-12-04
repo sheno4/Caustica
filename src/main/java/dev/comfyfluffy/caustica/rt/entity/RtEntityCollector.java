@@ -94,7 +94,7 @@ public final class RtEntityCollector implements SubmitNodeCollector {
     private boolean viewModel;
     private boolean vrViewModel;
     private boolean vrCameraOwner;
-    private BlockState cameraOwnerHeldBlock;
+    private BlockState heldItemBlock;
     private final RtHeldEmission heldEmission = new RtHeldEmission();
     private boolean viewModelCompatible;
     private boolean profileDynamicEntity;
@@ -165,6 +165,10 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         return vrCameraOwner;
     }
 
+    public boolean isCapturingDesktopViewModel() {
+        return viewModel && !vrViewModel;
+    }
+
     public void beginHeldEmission(BlockState block) {
         heldEmission.begin(capture, block);
     }
@@ -194,13 +198,17 @@ public final class RtEntityCollector implements SubmitNodeCollector {
 
     /** Apply the inventory slot and actual held-block material to the avatar's item submission. */
     public void captureCameraOwnerHeldItem(ItemStack item, int slot, Runnable submit) {
-        BlockState previous = cameraOwnerHeldBlock;
-        cameraOwnerHeldBlock = VivecraftCompat.heldBlock(item);
+        captureHeldItem(item, slot, () -> captureCameraOwnerHeldItems(submit));
+    }
+
+    public void captureHeldItem(ItemStack item, int slot, Runnable submit) {
+        BlockState previous = heldItemBlock;
+        heldItemBlock = VivecraftCompat.heldBlock(item);
         int previousSlot = setHeldItemSlot(slot);
         try {
-            captureCameraOwnerHeldItems(submit);
+            submit.run();
         } finally {
-            cameraOwnerHeldBlock = previous;
+            heldItemBlock = previous;
             setHeldItemSlot(previousSlot);
         }
     }
@@ -876,7 +884,7 @@ public final class RtEntityCollector implements SubmitNodeCollector {
         if (capture == null) {
             return;
         }
-        BlockState state = viewModel ? VivecraftCompat.heldBlockState() : cameraOwnerHeldBlock;
+        BlockState state = vrViewModel ? VivecraftCompat.heldBlockState() : heldItemBlock;
         boolean glint = isCapturingHeldItem() && foilType != ItemStackRenderState.FoilType.NONE;
         if (glint) {
             PoseStack.Pose decalPose = foilType == ItemStackRenderState.FoilType.SPECIAL ? poseStack.last() : null;

@@ -21,9 +21,12 @@ public float3 waterExtinction(float3 tint) {
 // material's authored factor has everywhere else — 1 passes the tint through unchanged, 0 is opaque.
 // Clamped away from zero so a fully saturated texel stays finite instead of producing an infinite sigma.
 public static const float VOLUME_TINT_REFERENCE_DISTANCE = 1.0; // blocks
+public float3 dielectricTransmittance(float3 tint, float transmission) {
+    return saturate(tint) * saturate(transmission);
+}
+
 public float3 volumeExtinction(float3 tint, float transmission) {
-    float3 blockTransmittance = clamp(clamp(tint, 0.0, 1.0) * clamp(transmission, 0.0, 1.0),
-            1.0e-3, 1.0);
+    float3 blockTransmittance = max(dielectricTransmittance(tint, transmission), 1.0e-3);
     return -log(blockTransmittance) / VOLUME_TINT_REFERENCE_DISTANCE;
 }
 
@@ -81,10 +84,13 @@ public void mediumPop(inout MediumStack stack) {
 
 // Water's tint is a biome colour whose absorption is calibrated per block of depth; any other volume
 // dielectric's tint is a filter over a reference block of travel. Both end up as per-channel extinction.
-public Medium makeDielectricMedium(bool isWater, float ior, float3 tint, float transmission) {
+public Medium makeDielectricMedium(bool isWater, float ior, float3 tint, float transmission,
+                                   bool heldFilter = false) {
     Medium m;
     m.ior = ior;
-    m.extinction = isWater ? waterExtinction(tint) : volumeExtinction(tint, transmission);
+    // Held glass applies its material transmittance at entry, independent of presentation scale.
+    m.extinction = isWater ? waterExtinction(tint)
+            : (heldFilter ? float3(0.0) : volumeExtinction(tint, transmission));
     m.water = isWater;
     return m;
 }

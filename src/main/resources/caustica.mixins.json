@@ -12,6 +12,7 @@
 		"GlxMixin",
 		"GuiRendererMixin",
 		"ItemInHandLayerMixin",
+		"ItemInHandRendererMixin",
 		"ItemLayerRenderStateMixin",
 		"LevelRendererMixin",
 		"LevelExtractorMixin",

@@ -100,10 +100,14 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
                 && (payload.flags & PAYLOAD_SKY_PROBE) == 0u;
         if (instanceKind == ENTITY_BIT && materialHeader.model == MATERIAL_DIELECTRIC) {
             if (shadowRay) {
-                float3 tint709 = lerp(float3(1.0),
-                        srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
-                float3 tint = bt709ToAcesCg(tint709);
-                packAlbedo(payload, unpackAlbedo(payload) * tint * clamp(materialHeader.params.w, 0.0, 1.0));
+                bool heldFilter = g.viewModel != 0u || itemSlot != 0u;
+                float3 normal = mul((float3x3)ObjectToWorld3x4(), epr.normal.xyz);
+                if (!heldFilter || dot(WorldRayDirection(), normal) < 0.0) {
+                    float3 tint709 = lerp(float3(1.0),
+                            srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb), texel.a);
+                    float3 tint = bt709ToAcesCg(tint709);
+                    packAlbedo(payload, unpackAlbedo(payload) * saturate(tint) * saturate(materialHeader.params.w));
+                }
                 IgnoreHit();
             }
             return;

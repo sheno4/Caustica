@@ -125,6 +125,10 @@ public uint cameraCullMask() {
     return CULL_PRIMARY | trackedGeometryMask();
 }
 
+public uint cameraTransmissionCullMask() {
+    return CULL_PRIMARY | ((worldPush.flags & VIEW_MODEL_PRESENT) != 0u ? CULL_VIEW_MODEL : 0u);
+}
+
 // First-person models receive local contact shadows. World shadow receivers use the full avatar.
 public uint shadowCullMask(bool viewModelHit) {
     if (viewModelHit) return CULL_SECONDARY | trackedGeometryMask();

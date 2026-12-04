@@ -35,6 +35,9 @@ public bool payloadDielectricEntering() { return (payload.flags & PAYLOAD_DIELEC
 public bool payloadEmitterInList() { return (payload.flags & PAYLOAD_EMITTER_IN_LIST) != 0u; }
 public bool payloadViewModel() { return (payload.flags & PAYLOAD_VIEW_MODEL) != 0u; }
 public uint payloadHeldSlot() { return payloadHeldSlotFromFlags(payload.flags); }
+public bool payloadHeldDielectric() {
+    return payloadMaterial() == MATERIAL_DIELECTRIC && (payloadViewModel() || payloadHeldSlot() != 0u);
+}
 public bool payloadGlint() { return (payload.flags & PAYLOAD_GLINT) != 0u; }
 // LINEAR roughness, i.e. GGX alpha directly — NOT perceptual roughness. This is the one convention used
 // end to end: LabPBR defines roughness = (1 - perceptualSmoothness)^2 and RtLabPbr.decode stores exactly

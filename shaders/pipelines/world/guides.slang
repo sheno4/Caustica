@@ -196,8 +196,8 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
     // The camera interface consumed bounce 0; the remaining configured bounce budget is the natural
     // cap for deterministic guide crossings too.
     for (uint crossing = 0u; crossing < worldPush.maxBounces; ++crossing) {
-        uint mask = vrScene && !cameraTransmission
-                ? secondaryRadianceCullMask(viewModelPath, true) : cameraCullMask();
+        uint mask = cameraTransmission ? cameraTransmissionCullMask()
+                : (vrScene ? secondaryRadianceCullMask(viewModelPath, true) : cameraCullMask());
         traceGuide(mask, ro, cameraTransmission ? 0.0 : RAY_TMIN, direction, 10000.0,
                 rayConeWidth, rayConeSpread, cameraTransmission);
         if (payload.hitT <= 0.0) {
@@ -226,6 +226,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
         viewModelPath = viewModelPath || payloadViewModel();
 
         bool isWater = material == MATERIAL_WATER;
+        bool heldFilter = payloadHeldDielectric();
         bool entering = payloadDielectricEntering();
         float3 geometricNormal = normalize(payloadNormal());
         float3 interfaceNormal = geometricNormal;
@@ -239,7 +240,7 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
 
         float transmission = clamp(payloadTransmission(), 0.0, 1.0);
         Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0),
-                                              payloadAlbedo(), transmission);
+                                               payloadAlbedo(), transmission, heldFilter);
         float etaT = entering ? entered.ior : medium.outer.ior;
         float3 nextDirection = refract(direction, interfaceNormal, medium.current.ior / etaT);
         if (dot(nextDirection, nextDirection) <= 0.0) {
@@ -249,10 +250,12 @@ public void resolveTransmissionGuide(float3 surfacePos, float3 transmittedDir,
                     interfaceNormal, 0.0, float3(0.0, 0.0, 0.0), false);
             return;
         }
-        if (!cameraTransmission && !isWater && entering) {
-            guideFilter *= payloadAlbedo();
-        }
         if (entering) {
+            if (heldFilter) {
+                guideFilter *= dielectricTransmittance(payloadAlbedo(), transmission);
+            } else if (!cameraTransmission && !isWater) {
+                guideFilter *= payloadAlbedo();
+            }
             mediumPush(medium, entered);
         } else {
             mediumPop(medium);

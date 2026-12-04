@@ -192,7 +192,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             // A transmitted camera ray sees the real tracked meshes. Internal reflections keep that
             // geometry until the ray crosses back out of the enclosing held glass.
             bool cameraGeometry = directView || cameraTransmission || insideHeldSlots != 0u;
-            uint mask = cameraGeometry ? cameraCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial);
+            uint mask = directView ? cameraCullMask() : (cameraGeometry
+                    ? cameraTransmissionCullMask() : secondaryRadianceCullMask(viewModelPath, showCelestial));
             if (viewModelDiffuseSegment || skipDiffuseSky) mask = shadowCullMask(true);
             mask |= diffuseArmMask;
 #ifdef CAUSTICA_ENABLE_EXT_SER
@@ -279,6 +280,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                 break;
             }
             bool isWater = material == MATERIAL_WATER;
+            bool heldFilter = payloadHeldDielectric();
             bool entering = payloadDielectricEntering();
             float3 tint = payloadAlbedo();
             float transmission = clamp(payloadTransmission(), 0.0, 1.0);
@@ -293,7 +295,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
 
             // The medium this face opens into, and the one it returns to on the way out — which is what
             // the stack remembers.
-            Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0), tint, transmission);
+            Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0), tint, transmission, heldFilter);
             float etaI = medium.current.ior;
             float etaT = entering ? entered.ior : medium.outer.ior;
 
@@ -321,14 +323,15 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                 // Keep celestial discs and any scene hit along the post-exit segment.
                 skipDiffuseSky = sampledSkyThroughExit && dot(rd, geometricNormal) < 0.0;
                 if (skipDiffuseSky) diffuseArmMask = incomingArmMask;
-                // Crossing into or out of the volume. Absorption is the medium's job from here, so the
-                // tint is NOT also multiplied into the throughput — that would double-count it.
+                if (bounce == 0 && viewModelHit && heldFilter) cameraTransmission = true;
+                // Volumes attenuate over distance. A held filter contributes its tint once at entry.
                 if (entering) {
+                    if (heldFilter) throughput *= dielectricTransmittance(tint, transmission);
                     mediumPush(medium, entered);
                 } else {
                     mediumPop(medium);
                 }
-                if (!isWater && trackedHit) {
+                if (heldFilter && viewModelHit) {
                     insideHeldSlots = crossTrackedDielectric(insideHeldSlots, heldSlot, entering);
                 }
             }

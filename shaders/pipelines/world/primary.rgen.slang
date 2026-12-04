@@ -52,7 +52,8 @@ public PathSegment tracePrimary(PathSegment seg,
         bool directView = bounce == 0;
         if (!directView || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             bool cameraGeometry = directView || seg.cameraTransmission || seg.insideHeldSlots != 0u;
-            uint mask = cameraGeometry ? cameraCullMask() : secondaryRadianceCullMask(seg.viewModelPath, showCelestial);
+            uint mask = directView ? cameraCullMask() : (cameraGeometry
+                    ? cameraTransmissionCullMask() : secondaryRadianceCullMask(seg.viewModelPath, showCelestial));
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
                           cameraGeometry, seg.excludedHeldSlots & ~seg.insideHeldSlots);
         }
@@ -126,10 +127,12 @@ public PathSegment tracePrimary(PathSegment seg,
 
         bool isWater = material == MATERIAL_WATER;
         primaryVrWater = bounce == 0 && isWater && (worldPush.flags & VR_EYE_VIEW) != 0u;
-        bool trackedGlass = !isWater && isTrackedViewModel(viewModelHit);
-        primaryVrHeldGlass = bounce == 0 && trackedGlass;
+        bool heldFilter = payloadHeldDielectric();
+        bool viewModelGlass = heldFilter && viewModelHit;
+        bool cameraTransmission = seg.cameraTransmission || (directView && viewModelGlass);
+        primaryVrHeldGlass = directView && viewModelGlass && (worldPush.flags & VR_EYE_VIEW) != 0u;
         bool entering = payloadDielectricEntering();
-        uint insideTransmittedSlots = trackedGlass
+        uint insideTransmittedSlots = viewModelGlass
                 ? crossTrackedDielectric(seg.insideHeldSlots, heldSlot, entering) : seg.insideHeldSlots;
         float3 geometricNormal = n;
         float3 previousNormal = n;
@@ -152,8 +155,11 @@ public PathSegment tracePrimary(PathSegment seg,
         }
 
         float transmission = clamp(payloadTransmission(), 0.0, 1.0);
+        float3 tint = payloadAlbedo();
+        float3 transmittedTint = heldFilter && entering
+                ? dielectricTransmittance(tint, transmission) : float3(1.0);
         Medium entered = makeDielectricMedium(isWater, max(payloadIor(), 1.0),
-                                              payloadAlbedo(), transmission);
+                                              tint, transmission, heldFilter);
         float etaI = medium.current.ior;
         float etaT = entering ? entered.ior : medium.outer.ior;
         float F = fresnelDielectric(clamp(dot(-rd, n), 0.0, 1.0), etaI, etaT);
@@ -182,10 +188,11 @@ public PathSegment tracePrimary(PathSegment seg,
                 } else {
                     mediumPop(guideMedium);
                 }
+                float3 guideTint = !cameraTransmission && !isWater && !heldFilter && entering
+                        ? tint : transmittedTint;
                 resolveTransmissionGuide(hitPos, transmittedDir, geometricNormal,
                         guideMedium, transmitBias, rayConeWidth, rayConeSpread,
-                        !seg.cameraTransmission && !isWater && entering
-                                ? payloadAlbedo() : float3(1.0, 1.0, 1.0), viewModelPath, seg.cameraTransmission);
+                        guideTint, viewModelPath, cameraTransmission);
             }
         }
 
@@ -206,9 +213,9 @@ public PathSegment tracePrimary(PathSegment seg,
             float3 deferredDir = normalize(transmittedDir);
             PathSegment deferred = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
-                    deferredDir, throughput * (1.0 - F), transmittedMedium,
+                    deferredDir, throughput * (1.0 - F) * transmittedTint, transmittedMedium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots, seg.cameraTransmission, insideTransmittedSlots);
+                    true, viewModelPath, seg.excludedHeldSlots, cameraTransmission, insideTransmittedSlots);
             queue[splitRecord] = packPathSegment(deferred, PATH_NO_NEXT);
             nextRecord = splitRecord;
             float3 reflectedDir = reflect(rd, n);
@@ -238,9 +245,9 @@ public PathSegment tracePrimary(PathSegment seg,
             }
             continuation = makePathSegment(
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
-                    deferredDir, throughput * (1.0 - F), medium,
+                    deferredDir, throughput * (1.0 - F) * transmittedTint, medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, seg.excludedHeldSlots, seg.cameraTransmission, insideTransmittedSlots);
+                    true, viewModelPath, seg.excludedHeldSlots, cameraTransmission, insideTransmittedSlots);
         }
         return continuation;
     }
