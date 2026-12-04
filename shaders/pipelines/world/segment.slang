@@ -26,12 +26,12 @@ public struct PathSegment {
     public int bounce;          // interfaces already consumed, so RR start and the bounce cap stay global
     public bool showCelestial;
     public bool viewModelPath;
-    public uint excludedOwnerHeldSlot;
+    public uint excludedHeldSlots;
 };
 
 public PathSegment makePathSegment(float3 ro, float3 rd, float3 throughput, MediumStack medium,
                             float rayConeWidth, float rayConeSpread, uint seed,
-                            int bounce, bool showCelestial, bool viewModelPath, uint excludedOwnerHeldSlot = 0u) {
+                            int bounce, bool showCelestial, bool viewModelPath, uint excludedHeldSlots = 0u) {
     PathSegment s;
     s.ro = ro;
     s.rd = rd;
@@ -43,7 +43,7 @@ public PathSegment makePathSegment(float3 ro, float3 rd, float3 throughput, Medi
     s.bounce = bounce;
     s.showCelestial = showCelestial;
     s.viewModelPath = viewModelPath;
-    s.excludedOwnerHeldSlot = excludedOwnerHeldSlot;
+    s.excludedHeldSlots = excludedHeldSlots;
     return s;
 }
 // field is a uint, so Std430DataLayout gives this an exact 48-byte stride.
@@ -126,7 +126,7 @@ public PackedPathSegment packPathSegment(PathSegment seg, uint nextRecord) {
             | (seg.medium.current.water ? 1u << 9u : 0u)
             | (seg.medium.outer.water ? 1u << 10u : 0u)
             | (seg.viewModelPath ? 1u << 11u : 0u)
-            | ((seg.excludedOwnerHeldSlot & HELD_SLOT_MASK) << 12u);
+            | ((seg.excludedHeldSlots & HELD_SLOT_MASK) << 12u);
     p.nextRecord = nextRecord;
     return p;
 }

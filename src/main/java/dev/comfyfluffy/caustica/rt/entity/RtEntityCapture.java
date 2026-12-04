@@ -524,10 +524,9 @@ public final class RtEntityCapture implements VertexConsumer {
         int material = glintQuad ? currentMaterialId | RtGlint.PRIMITIVE_BIT : currentMaterialId;
         material |= heldItemSlot << HELD_ITEM_SLOT_SHIFT;
         int alphaBucket = currentAlphaBucket;
-        if (cameraOwnerHeldItem) {
-            // The any-hit shader filters this geometry from hand reflections while retaining the
-            // original opacity behavior for ordinary scene rays.
-            material |= OWNER_HELD;
+        if (cameraOwnerHeldItem) material |= OWNER_HELD;
+        if (cameraOwnerHeldItem || heldItemSlot != 0) {
+            // Both representations of a held item need slot filtering, including opaque quads.
             if (alphaBucket == RtAccel.ENTITY_BUCKET_OPAQUE) material |= FORCE_OPAQUE;
             alphaBucket = RtAccel.ENTITY_BUCKET_ANY_HIT;
         }

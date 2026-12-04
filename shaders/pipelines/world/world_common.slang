@@ -202,7 +202,7 @@ public static const uint PAYLOAD_GLINT = 512u;
 public static const uint PAYLOAD_SKIP_OWNER_HELD = 1024u;
 public static const uint PAYLOAD_VIEW_MODEL_LIGHT = 2048u;
 public static const uint PAYLOAD_SKIP_TRACKED_ARM = 4096u;
-// Input: avatar-held slot to skip on a reflected ray. Output: slot of the tracked item hit.
+// Input: held slots excluded by the reflection chain. Output: slot of the held item hit.
 public static const uint PAYLOAD_HELD_SLOT_SHIFT = 13u;
 public static const uint HELD_SLOT_MASK = 3u;
 public static const uint PAYLOAD_TRACKED_ARM = 1u << 15u;
@@ -210,8 +210,8 @@ public static const uint PAYLOAD_SKY_PROBE = 1u << 16u;
 public static const uint PAYLOAD_SKIP_DIFFUSE_SKY = 1u << 17u;
 public static const uint PAYLOAD_SKIP_AVATAR_ARM = 1u << 18u;
 
-public uint payloadHeldSlotFlags(uint heldSlot) {
-    return (heldSlot & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;
+public uint payloadHeldSlotFlags(uint heldSlots) {
+    return (heldSlots & HELD_SLOT_MASK) << PAYLOAD_HELD_SLOT_SHIFT;
 }
 
 public uint payloadHeldSlotFromFlags(uint flags) {

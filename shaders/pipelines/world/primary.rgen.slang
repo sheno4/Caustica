@@ -45,12 +45,12 @@ public PathSegment tracePrimary(PathSegment seg,
         int bounce = seg.bounce;
         PathSegment terminal = makePathSegment(ro, rd, throughput, medium,
                                                rayConeWidth, rayConeSpread, seed, bounce,
-                                               showCelestial, seg.viewModelPath, seg.excludedOwnerHeldSlot);
+                                               showCelestial, seg.viewModelPath, seg.excludedHeldSlots);
         bool directView = bounce == 0;
         if (!directView || !traceForegroundViewModel(ro, rd, ndc, rayConeWidth, rayConeSpread)) {
             uint mask = directView ? cameraCullMask() : secondaryRadianceCullMask(seg.viewModelPath, showCelestial);
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
-                          directView, seg.excludedOwnerHeldSlot);
+                          directView, seg.excludedHeldSlots);
         }
 
         if (payload.hitT < 0.0) {
@@ -102,7 +102,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     gv_spec = makeSpecSurface(gv_hitCamRel, n, float3(payload.motionPrev), rough,
                                               rrSpecularAlbedo(payload.f0, rough, dot(n, v)));
                     gv_spec.viewModel = viewModelHit;
-                    gv_spec.excludedOwnerHeldSlot = heldSlot;
+                    gv_spec.excludedHeldSlots = heldSlot;
                     if (isTrackedViewModel(viewModelHit)) {
                         gv_spec.biasNormal = unpackGeometricNormal(payload.iorTransmission);
                     }
@@ -164,7 +164,7 @@ public PathSegment tracePrimary(PathSegment seg,
                                       isWater ? float3(0.0, 0.0, 0.0) : float3(payload.motionPrev),
                                       gv_rough, float3(F, F, F));
             gv_spec.viewModel = viewModelHit;
-            gv_spec.excludedOwnerHeldSlot = heldSlot;
+            gv_spec.excludedHeldSlots = heldSlot;
             // The stereo water guide tracks the actual interface. The bottom is reached through
             // refraction and its direct projection does not describe the water pixel's motion.
             if (!primaryVrWater && dot(transmittedDir, transmittedDir) > 0.0) {
@@ -200,7 +200,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), transmittedMedium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath);
+                    true, viewModelPath, seg.excludedHeldSlots);
             queue[splitRecord] = packPathSegment(deferred, PATH_NO_NEXT);
             nextRecord = splitRecord;
             float3 reflectedDir = reflect(rd, n);
@@ -208,7 +208,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed ^ 0xa511e9b3u, bounce + 1,
-                    true, viewModelPath, heldSlot);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot);
             return reflected;
         }
 
@@ -220,7 +220,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, reflectedDir, SURF_BIAS),
                     reflectedDir, throughput * F, medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath, heldSlot);
+                    true, viewModelPath, seg.excludedHeldSlots | heldSlot);
         } else {
             float3 deferredDir = normalize(transmittedDir);
             if (entering) {
@@ -232,7 +232,7 @@ public PathSegment tracePrimary(PathSegment seg,
                     offsetSurfaceOrigin(hitPos, geometricNormal, deferredDir, transmitBias),
                     deferredDir, throughput * (1.0 - F), medium,
                     rayConeWidth, rayConeSpread, seed, bounce + 1,
-                    true, viewModelPath);
+                    true, viewModelPath, seg.excludedHeldSlots);
         }
         return continuation;
     }

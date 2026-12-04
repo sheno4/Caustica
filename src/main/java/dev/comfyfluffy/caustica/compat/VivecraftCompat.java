@@ -195,12 +195,8 @@ public final class VivecraftCompat {
             BlockState mainBlock = heldBlock(mainItem);
             BlockState offBlock = heldBlock(offItem);
             LocalPlayer player = Minecraft.getInstance().player;
-            ItemStack mainInventory = player == null ? ItemStack.EMPTY : player.getMainHandItem();
-            ItemStack offInventory = player == null ? ItemStack.EMPTY : player.getOffhandItem();
-            int mainSlot = renderedItemSlot(mainItem, mainInventory, offInventory,
-                    RtEntityCollector.MAIN_HAND_ITEM_SLOT, RtEntityCollector.OFF_HAND_ITEM_SLOT);
-            int offSlot = renderedItemSlot(offItem, offInventory, mainInventory,
-                    RtEntityCollector.OFF_HAND_ITEM_SLOT, RtEntityCollector.MAIN_HAND_ITEM_SLOT);
+            int mainSlot = renderedItemSlot(mainItem, player, true);
+            int offSlot = renderedItemSlot(offItem, player, false);
             Object teleport = hands.teleportState.get(state);
             return collector -> {
                 try {
@@ -234,9 +230,12 @@ public final class VivecraftCompat {
         return properties == null ? state : properties.apply(state);
     }
 
-    private static int renderedItemSlot(ItemStack rendered, ItemStack expected, ItemStack other,
-                                        int expectedSlot, int otherSlot) {
-        if (rendered.isEmpty()) return 0;
+    public static int renderedItemSlot(ItemStack rendered, LocalPlayer player, boolean mainHand) {
+        if (player == null || rendered.isEmpty()) return 0;
+        ItemStack expected = mainHand ? player.getMainHandItem() : player.getOffhandItem();
+        ItemStack other = mainHand ? player.getOffhandItem() : player.getMainHandItem();
+        int expectedSlot = mainHand ? RtEntityCollector.MAIN_HAND_ITEM_SLOT : RtEntityCollector.OFF_HAND_ITEM_SLOT;
+        int otherSlot = mainHand ? RtEntityCollector.OFF_HAND_ITEM_SLOT : RtEntityCollector.MAIN_HAND_ITEM_SLOT;
         // Vivecraft can borrow the other hand's item for bow and climbing poses.
         if (rendered == expected) return expectedSlot;
         if (rendered == other) return otherSlot;

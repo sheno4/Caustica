@@ -170,7 +170,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
     bool viewModelDiffuseSegment = false;
     uint diffuseArmMask = 0u;
     bool skipDiffuseSky = false;
-    uint excludedOwnerHeldSlot = seg.excludedOwnerHeldSlot;
+    uint excludedHeldSlots = seg.excludedHeldSlots;
     bool sampledViewModelLights = false;
     bool hasViewModelLights = worldPush.viewModelLightTriangles > 0u || worldPush.viewModelLightFootprintCount > 0u;
     uint viewModelLightSeed = seed ^ 0x913e27a9u;
@@ -195,14 +195,12 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             uint pathPhaseHint = bounce >= maxBounces ? 2u : (bounce >= rrStart ? 1u : 0u);
             traceRadianceReordered(mask, ro, 0.0, rd, 10000.0,
                                    showCelestial, rayConeWidth, rayConeSpread, pathPhaseHint,
-                                   directView, excludedOwnerHeldSlot, skipDiffuseSky);
+                                   directView, excludedHeldSlots, skipDiffuseSky);
 #else
             traceRadiance(mask, ro, 0.0, rd, 10000.0, showCelestial, rayConeWidth, rayConeSpread,
-                          directView, excludedOwnerHeldSlot, skipDiffuseSky);
+                          directView, excludedHeldSlots, skipDiffuseSky);
 #endif
         }
-        excludedOwnerHeldSlot = 0u;
-
         if (payload.hitT < 0.0) {
             // A ray still in water should leave through a water interface. A miss instead means the
             // streamed/open volume has no known exit; do not reinterpret that unknown region as air
@@ -307,7 +305,8 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             if (chooseReflection) {
                 rd = reflect(rd, n);
                 ro = offsetSurfaceOrigin(hitPos, geometricNormal, rd, SURF_BIAS);
-                excludedOwnerHeldSlot = heldSlot;
+                // Keep the reflected source excluded through later specular and transmitted legs.
+                excludedHeldSlots |= heldSlot;
             } else {
                 if (dot(transmittedDir, transmittedDir) <= 0.0) break; // TIR with F < 1 cannot happen
                 rd = normalize(transmittedDir);
@@ -380,6 +379,7 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             throughput *= albedo;
             ro = hitPos + n * SURF_BIAS;
             rd = cosineDir(n, seed);
+            excludedHeldSlots = 0u;
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse receiver: direct sun/moon was handled by NEE above
             sampledViewModelLights = hasViewModelLights;
@@ -522,13 +522,14 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             if (trackedHit && dot(biasNormal, l) <= 0.0) break;
             ro = p;
             rd = l;
-            excludedOwnerHeldSlot = heldSlot;
+            excludedHeldSlots |= heldSlot;
             showCelestial = true; // specular lobe: this ray is a (glossy) mirror — show the disc
         } else {
             throughput *= diffAlb / (1.0 - ps);
             ro = p;
             rd = cosineDir(n, seed);
             if (trackedHit && dot(biasNormal, rd) <= 0.0) break;
+            excludedHeldSlots = 0u;
             rayConeSpread = max(rayConeSpread, RAY_CONE_DIFFUSE_SPREAD);
             showCelestial = false; // diffuse lobe: disc covered by NEE, hide it (anti-firefly)
             sampledViewModelLights = hasViewModelLights;

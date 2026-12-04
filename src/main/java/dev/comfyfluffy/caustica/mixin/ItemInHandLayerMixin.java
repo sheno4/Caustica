@@ -4,7 +4,9 @@ import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.mojang.blaze3d.vertex.PoseStack;
+import dev.comfyfluffy.caustica.compat.VivecraftCompat;
 import dev.comfyfluffy.caustica.rt.entity.RtEntityCollector;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.layers.ItemInHandLayer;
 import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
@@ -34,8 +36,13 @@ public abstract class ItemInHandLayerMixin {
             ItemStack item, HumanoidArm arm, PoseStack pose, SubmitNodeCollector collector, int light,
             Operation<Void> original) {
         if (collector instanceof RtEntityCollector rt && rt.isCapturingVrCameraOwner()) {
-            // Vivecraft resolves the avatar's main arm and item sides together, including reverse hands.
-            int slot = arm == state.mainArm ? RtEntityCollector.MAIN_HAND_ITEM_SLOT : RtEntityCollector.OFF_HAND_ITEM_SLOT;
+            // A tracked pose can submit the same inventory item from either avatar arm.
+            var minecraft = Minecraft.getInstance();
+            boolean mainArm = arm == state.mainArm;
+            int inventorySlot = VivecraftCompat.renderedItemSlot(item,
+                    minecraft.getCameraEntity() == minecraft.player ? minecraft.player : null, mainArm);
+            int armSlot = mainArm ? RtEntityCollector.MAIN_HAND_ITEM_SLOT : RtEntityCollector.OFF_HAND_ITEM_SLOT;
+            int slot = inventorySlot != 0 ? inventorySlot : armSlot;
             rt.captureCameraOwnerHeldItem(item, slot,
                     () -> original.call(layer, state, renderItem, item, arm, pose, collector, light));
             return;

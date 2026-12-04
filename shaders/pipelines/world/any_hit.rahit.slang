@@ -72,13 +72,12 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             IgnoreHit();
             return;
         }
-        if ((epr.materialId & ENTITY_PRIM_OWNER_HELD) != 0u) {
-            uint excludedSlot = payloadHeldSlotFromFlags(payload.flags);
-            if ((payload.flags & PAYLOAD_SKIP_OWNER_HELD) != 0u
-                    || (excludedSlot != 0u && excludedSlot == entityPrimHeldSlot(epr.materialId))) {
-                IgnoreHit();
-                return;
-            }
+        uint itemSlot = entityPrimHeldSlot(epr.materialId);
+        bool hideAvatarItem = (epr.materialId & ENTITY_PRIM_OWNER_HELD) != 0u
+                && (payload.flags & PAYLOAD_SKIP_OWNER_HELD) != 0u;
+        if (hideAvatarItem || (payloadHeldSlotFromFlags(payload.flags) & itemSlot) != 0u) {
+            IgnoreHit();
+            return;
         }
         // Opaque primitives in the any-hit bucket still retain their material opacity.
         if ((epr.materialId & ENTITY_PRIM_FORCE_OPAQUE) != 0u) return;

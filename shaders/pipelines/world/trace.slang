@@ -65,9 +65,9 @@ public Payload makeRadiancePayload(uint flags, uint rayCone) {
 // shaders directly and therefore requires no invocation-reorder capability.
 public void traceRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
                     bool showCelestial, float rayConeWidth, float rayConeSpread, bool directView,
-                    uint excludedOwnerHeldSlot = 0u, bool skipDiffuseSky = false) {
+                    uint excludedHeldSlots = 0u, bool skipDiffuseSky = false) {
     payload = makeRadiancePayload(trackedGeometryFlags(cullMask, directView)
-            | payloadHeldSlotFlags(excludedOwnerHeldSlot)
+            | payloadHeldSlotFlags(excludedHeldSlots)
             | (skipDiffuseSky ? PAYLOAD_SKIP_DIFFUSE_SKY : 0u)
             | (showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u),
             packHalf2(float2(rayConeWidth, rayConeSpread)));
@@ -82,9 +82,9 @@ public void traceRadiance(uint cullMask, float3 ro, float tmin, float3 rd, float
 // not sky radiance.
 public Payload traceGuideHit(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
                 float rayConeWidth, float rayConeSpread, bool directView = false,
-                uint excludedOwnerHeldSlot = 0u) {
+                uint excludedHeldSlots = 0u) {
     Payload hit = makeRadiancePayload(trackedGeometryFlags(cullMask, directView)
-            | payloadHeldSlotFlags(excludedOwnerHeldSlot),
+            | payloadHeldSlotFlags(excludedHeldSlots),
             packHalf2(float2(rayConeWidth, rayConeSpread)));
     TraceRay(topLevelAS, RAY_FLAG_NONE, cullMask & TLAS_CULL_BITS, SBT_RADIANCE, SBT_STRIDE_BUCKET,
             MISS_GUIDE, makeRay(ro, tmin, rd, tmax), hit);
@@ -93,9 +93,9 @@ public Payload traceGuideHit(uint cullMask, float3 ro, float tmin, float3 rd, fl
 
 public void traceGuide(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
                 float rayConeWidth, float rayConeSpread, bool directView = false,
-                uint excludedOwnerHeldSlot = 0u) {
+                uint excludedHeldSlots = 0u) {
     payload = traceGuideHit(cullMask, ro, tmin, rd, tmax, rayConeWidth, rayConeSpread,
-                            directView, excludedOwnerHeldSlot);
+                            directView, excludedHeldSlots);
 }
 
 public uint trackedGeometryMask() {

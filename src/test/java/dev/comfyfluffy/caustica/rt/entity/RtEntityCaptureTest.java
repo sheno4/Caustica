@@ -32,6 +32,23 @@ final class RtEntityCaptureTest {
     }
 
     @Test
+    void opaqueHeldItemsKeepTheirSlotsInAnyHitGeometry() {
+        RtEntityCapture capture = new RtEntityCapture();
+        addQuad(capture, RtAccel.ENTITY_BUCKET_OPAQUE, 11);
+        capture.heldItemSlot = RtEntityCollector.MAIN_HAND_ITEM_SLOT;
+        addQuad(capture, RtAccel.ENTITY_BUCKET_OPAQUE, 22);
+        capture.heldItemSlot = RtEntityCollector.OFF_HAND_ITEM_SLOT;
+        capture.cameraOwnerHeldItem = true;
+        addQuad(capture, RtAccel.ENTITY_BUCKET_OPAQUE, 33);
+
+        RtEntityCapture.PackedGeometry packed = capture.packGeometry();
+
+        assertArrayEquals(new int[] {2, 4}, packed.bucketTris());
+        // Shader ABI: force-opaque bit, two held-slot bits, and the avatar attachment bit.
+        assertMaterialIds(packed, 11, 11, 0x22000016, 0x22000016, 0x64000021, 0x64000021);
+    }
+
+    @Test
     void resetClearsBucketMetadata() {
         RtEntityCapture capture = new RtEntityCapture();
         addQuad(capture, RtAccel.ENTITY_BUCKET_OPAQUE, 11);

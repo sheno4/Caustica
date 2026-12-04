@@ -19,9 +19,9 @@ import trace;
 // leaves only these two words spanning the reorder.
 public void traceRadianceReordered(uint cullMask, float3 ro, float tmin, float3 rd, float tmax,
                             bool showCelestial, float rayConeWidth, float rayConeSpread,
-                            uint pathPhaseHint, bool directView, uint excludedOwnerHeldSlot, bool skipDiffuseSky) {
+                            uint pathPhaseHint, bool directView, uint excludedHeldSlots, bool skipDiffuseSky) {
     uint flags = trackedGeometryFlags(cullMask, directView)
-            | payloadHeldSlotFlags(excludedOwnerHeldSlot)
+            | payloadHeldSlotFlags(excludedHeldSlots)
             | (skipDiffuseSky ? PAYLOAD_SKIP_DIFFUSE_SKY : 0u)
             | (showCelestial ? PAYLOAD_SHOW_CELESTIAL : 0u);
     uint rayCone = packHalf2(float2(rayConeWidth, rayConeSpread));
