@@ -44,14 +44,18 @@ uint diffuseContactArmMask(float3 origin, uint armLightingMask, inout uint seed)
     return contact >= 1.0 || (contact > 0.0 && rndf(seed) < contact) ? USE_TRACKED_ARMS : 0u;
 }
 
+bool exitsWater(Payload surface) {
+    return surface.hitT >= 0.0
+            && (surface.flags & PAYLOAD_MATERIAL_MASK) == MATERIAL_WATER
+            && (surface.flags & PAYLOAD_DIELECTRIC_ENTERING) == 0u;
+}
+
 float3 sampleSubmergedSky(uint mask, float3 origin, float3 direction, MediumStack medium,
                           float rayConeWidth, float rayConeSpread) {
     Payload surface = traceGuideHit(mask, origin, 0.0, direction, 10000.0, rayConeWidth, rayConeSpread);
     // A submerged sky connection must cross an actual water exit. A miss in streamed water has
     // no known exit, and any nearer scene surface belongs to the ordinary indirect integrator.
-    if (surface.hitT < 0.0
-            || (surface.flags & PAYLOAD_MATERIAL_MASK) != MATERIAL_WATER
-            || (surface.flags & PAYLOAD_DIELECTRIC_ENTERING) != 0u) {
+    if (!exitsWater(surface)) {
         return float3(0.0);
     }
     float3 exitPos = origin + direction * surface.hitT;
@@ -90,6 +94,41 @@ float3 sampleHandDiffuseSky(float3 origin, float3 normal, float3 geometricNormal
     }
     // With cosine-weighted sampling, the Lambertian BRDF and PDF leave only diffuse albedo.
     return sum / float(samples);
+}
+
+float3 celestialVisibility(uint mask, float3 hitPos, float3 geometricNormal, float3 skyDirection,
+                           Medium receiverMedium, bool trackedReceiver, bool waterWaves,
+                           float rayConeWidth, float rayConeSpread, out float3 lightDirection) {
+    lightDirection = skyDirection;
+    if (trackedReceiver && receiverMedium.water && waterWaves && skyDirection.y > 0.0) {
+        // Through the horizontal interface, Snell's law bends the light toward the vertical.
+        // The wave Jacobian supplies the focusing around this connection at the meshed water exit.
+        float3 waterDirection = -refract(-skyDirection, float3(0.0, 1.0, 0.0),
+                                        1.0 / receiverMedium.ior);
+        float3 waterOrigin = offsetSurfaceOrigin(hitPos, geometricNormal, waterDirection, SURF_BIAS);
+        Payload surface = traceGuideHit(mask, waterOrigin, RAY_TMIN, waterDirection, 10000.0,
+                                        rayConeWidth, rayConeSpread);
+        float3 waterNormal = -unpackNormal(surface);
+        if (exitsWater(surface) && waterNormal.y > 0.5 && dot(waterNormal, skyDirection) > 0.0) {
+            lightDirection = waterDirection;
+            float3 exitPos = waterOrigin + waterDirection * surface.hitT;
+            float3 skyOrigin = offsetSurfaceOrigin(exitPos, waterNormal, skyDirection, SURF_BIAS);
+            VisibilityResult sky = visibility(mask, skyOrigin, skyDirection, 10000.0);
+            if (!any(sky.transmittance > 0.0)) return float3(0.0);
+            return sky.transmittance * waterShadowTransmittance(unpackAlbedo(surface))
+                    * waterCaustic(exitPos, skyDirection, exitPos.y - hitPos.y);
+        }
+    }
+
+    float3 origin = offsetSurfaceOrigin(hitPos, geometricNormal, skyDirection, SURF_BIAS);
+    VisibilityResult shadow = visibility(mask, origin, skyDirection, 10000.0);
+    // The nearest outward crossing also establishes water at a tracked receiver near the surface.
+    if (waterWaves && (receiverMedium.water || trackedReceiver) && shadow.waterExitT > 0.0
+            && any(shadow.transmittance > 0.0)) {
+        float3 exitPos = origin + skyDirection * shadow.waterExitT;
+        shadow.transmittance *= waterCaustic(exitPos, skyDirection, exitPos.y - hitPos.y);
+    }
+    return shadow.transmittance;
 }
 
 // Atmospheric transmittance LUT (RtSkyLut), also bound to world.rmiss at the same binding: raygen reads it
@@ -392,38 +431,33 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
             L += throughput * albedo * emission;
         }
 
-        // NEE: direct light from the dominant celestial body (sun by day, moon by night) — Lambert
-        // diffuse + GGX specular, one shadow ray. Jitter the light direction within its square angular
-        // extent (celestialLight.halfAngle) so the shadow ray samples the light's quad — soft penumbrae
-        // over accumulation. The same sampled direction drives ndl, the shadow ray, and the specular
-        // half-vector.
-        float3 lightDir = celestialLight.dir;
+        // Jitter the celestial disc for soft shadows. Evaluate the BRDF using the direction at the
+        // receiver, which can differ from the air-side direction through a water interface.
+        float3 skyDirection = celestialLight.dir;
         float lightHalfAngle = celestialLight.halfAngle;
         if (lightHalfAngle > 0.0) {
-            lightDir = sampleSquare(lightDir, lightHalfAngle, seed);
+            skyDirection = sampleSquare(skyDirection, lightHalfAngle, seed);
         }
-        float ndl = max(0.0, dot(n, lightDir));
-        if (ndl > 0.0) {
-            VisibilityResult shadow = visibility(shadowMask, p, lightDir, 10000.0);
-            float3 vis = shadow.transmittance;
-            // Underwater receiver whose shadow ray crossed a water surface: scale the direct light by
-            // the wave-refraction caustic at the exit point. Focusing scales the incident irradiance,
-            // so it applies to the whole NEE term (diffuse + specular).
-            if (medium.current.water && waterWaves && shadow.waterHitT > 0.0) {
-                vis *= waterCaustic(p + lightDir * shadow.waterHitT, lightDir, shadow.waterHitT);
-            }
-            if (max(vis.r, max(vis.g, vis.b)) > 0.0) {
-                float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
-                float3 h = normalize(lightDir + v);
-                float ndh = max(0.0, dot(n, h));
-                float ndv = max(1.0e-4, dot(n, v));
-                float vdh = max(0.0, dot(v, h));
-                float D = ggxD(ndh, rough);
-                float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
-                float3 F = fresnelSchlick(vdh, F0);
-                brdf += (D * G) * F / (4.0 * ndv * ndl); // Cook–Torrance specular
-                L += throughput * brdf * celestialLight.illuminance * ndl * vis;
-            }
+        float3 lightDir = skyDirection;
+        float ndl = dot(n, lightDir);
+        float3 vis = float3(0.0);
+        if (ndl > 0.0 || (activeSss > 0.0 && ndl < 0.0)
+                || (trackedHit && medium.current.water && waterWaves && skyDirection.y > 0.0)) {
+            vis = celestialVisibility(shadowMask, hitPos, biasNormal, skyDirection, medium.current,
+                                      trackedHit, waterWaves, rayConeWidth, rayConeSpread, lightDir);
+            ndl = dot(n, lightDir);
+        }
+        if (ndl > 0.0 && any(vis > 0.0)) {
+            float3 brdf = diffAlb * INV_PI; // Lambertian diffuse (f = albedo/PI)
+            float3 h = normalize(lightDir + v);
+            float ndh = max(0.0, dot(n, h));
+            float ndv = max(1.0e-4, dot(n, v));
+            float vdh = max(0.0, dot(v, h));
+            float D = ggxD(ndh, rough);
+            float G = ggxG1(ndv, rough) * ggxG1(ndl, rough); // separable Smith masking
+            float3 F = fresnelSchlick(vdh, F0);
+            brdf += (D * G) * F / (4.0 * ndv * ndl); // Cook–Torrance specular
+            L += throughput * brdf * celestialLight.illuminance * ndl * vis;
         }
 
         // RIS direct lighting from block emitters (single-frame only, no temporal reservoir reuse).
@@ -438,27 +472,11 @@ public float3 tracePath(PathSegment seg, uint2 pix, uint sampleIndex) {
                                              activeSss, shadowMask, biasNormal);
         }
 
-        // Thin-surface SSS transmission. Light entering from the back face scatters through toward the
-        // viewer via a forward-biased HG phase (leaves/grass backlit by the sun glow when you look
-        // through them toward the light source). Shadow ray fires from the back face to avoid
-        // self-occlusion. cosT = dot(lightDir, rd): rd tracks the ray toward the sun when the sun is
-        // behind the slab, giving cosT ≈ 1 → forward-scatter peak.
-        if (sss > 0.0 && hitDepth <= MAX_SSS_INDIRECT_DEPTH) {
-            float backNdl = max(0.0, dot(-n, lightDir));
-            if (backNdl > 0.0) {
-                VisibilityResult shadowBack = visibility(shadowMask, hitPos - biasNormal * SURF_BIAS, lightDir, 10000.0);
-                float3 visB = shadowBack.transmittance;
-                // Same caustic as the front-face NEE — underwater kelp/seagrass transmission should
-                // flicker with the same light bands as the floor around it.
-                if (medium.current.water && waterWaves && shadowBack.waterHitT > 0.0) {
-                    visB *= waterCaustic(hitPos + lightDir * shadowBack.waterHitT,
-                                         lightDir, shadowBack.waterHitT);
-                }
-                if (max(visB.r, max(visB.g, visB.b)) > 0.0) {
-                    float cosT = dot(lightDir, rd);
-                    L += throughput * diffAlb * sss * SSS_STRENGTH * hg(cosT, SSS_G) * backNdl * celestialLight.illuminance * visB;
-                }
-            }
+        // Thin-surface backscatter uses the same transmitted celestial sample as the front lobe.
+        if (activeSss > 0.0 && ndl < 0.0 && any(vis > 0.0)) {
+            float cosT = dot(lightDir, rd);
+            L += throughput * diffAlb * activeSss * SSS_STRENGTH * hg(cosT, SSS_G)
+                    * -ndl * celestialLight.illuminance * vis;
         }
 
         bool sampleHandSky = bounce == 0 && trackedArm

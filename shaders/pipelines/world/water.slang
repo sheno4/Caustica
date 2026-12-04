@@ -122,7 +122,7 @@ public float3 waterInterfaceNormal(float3 geometricNormal, float3 hitPos, float3
 // ---- Water caustics. Sunlight refracting through the waved surface converges/diverges before it
 // reaches an underwater receiver; the analytic wave field makes the true focusing factor computable
 // instead of faked with a scrolling texture. Where the shadow ray of an underwater NEE vertex crossed
-// water (returned by visibility() as VisibilityResult.waterHitT), evaluate the horizontal landing
+// water, evaluate the horizontal landing
 // position of the refracted sun ray as a function of surface position and finite-difference it. The
 // caustic intensity is the inverse Jacobian determinant of that surface→floor mapping (area compression = brightening, real
 // fold caustics where det → 0). Because this uses the SAME wave field as the visible surface normals,
@@ -140,12 +140,12 @@ public float2 causticLanding(float2 xz, float t, float3 inc, float h) {
     return xz + rdw.xz * (h / max(-rdw.y, 0.05));
 }
 
-public float waterCaustic(float3 exitPos, float3 lightDir, float waterDist) {
+public float waterCaustic(float3 exitPos, float3 lightDir, float receiverDepth) {
     // Grazing light: the receiver-plane intersection degenerates and caustics vanish in reality anyway
     // (long slant paths absorb + the pattern smears out) — fade the effect to neutral 1.0.
     float fade = smoothstep(0.06, 0.18, lightDir.y);
     if (fade <= 0.0) return 1.0;
-    float h = max(waterDist * lightDir.y, 0.05); // vertical depth of the receiver below the exit point
+    float h = max(receiverDepth, 0.05);
     float t = worldPush.waterParams.w;
     float3 inc = -lightDir;
     float2 base = exitPos.xz + worldPush.waterAnchor.xy;  // world-stable wave domain (same as applyWaterWaves)

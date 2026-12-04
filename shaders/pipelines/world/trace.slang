@@ -194,7 +194,7 @@ public Payload makeShadowPayload() {
 
 VisibilityResult traceVisibility(uint cullMask, float3 origin, float3 dir, float tmax) {
     // Vulkan requires an identical payload structure for every stage reachable by this trace. The shadow
-    // path uses only the albedo view as accumulated transmittance and hitT as the nearest-water crossing.
+    // path uses albedo for transmittance, hitT for the nearest water crossing and iorTransmission for its side.
     Payload shadowPayload = makeShadowPayload();
     shadowPayload.flags |= trackedGeometryFlags(cullMask, false);
     // Shadow SBT records run any-hit only for cutout/translucent/water. Cutout alpha-tests; translucent
@@ -208,7 +208,7 @@ VisibilityResult traceVisibility(uint cullMask, float3 origin, float3 dir, float
     VisibilityResult result;
     result.transmittance = shadowPayload.flags == 0u
             ? unpackAlbedo(shadowPayload) : float3(0.0, 0.0, 0.0);
-    result.waterHitT = shadowPayload.hitT;
+    result.waterExitT = shadowPayload.iorTransmission != 0u ? shadowPayload.hitT : -1.0;
     return result;
 }
 
@@ -225,8 +225,7 @@ public VisibilityResult visibility(uint cullMask, float3 origin, float3 dir, flo
     VisibilityResult avatar = traceVisibility(cullMask, origin, dir, tmax);
     VisibilityResult result;
     result.transmittance = lerp(avatar.transmittance, tracked.transmittance, contact);
-    result.waterHitT = avatar.waterHitT > 0.0 && any(avatar.transmittance > 0.0)
-            ? avatar.waterHitT : tracked.waterHitT;
+    result.waterExitT = any(avatar.transmittance > 0.0) ? avatar.waterExitT : tracked.waterExitT;
     return result;
 }
 

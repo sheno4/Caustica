@@ -10,7 +10,7 @@
 //
 // Radiance and shadow rays share the exact Payload ABI, as Vulkan requires for every stage reachable by
 // a trace. Shadow traversal uses albedo.rgb as accumulated transmittance and hitT as the nearest-water
-// crossing; radiance cutout paths do not touch either field.
+// crossing, with its orientation in iorTransmission; radiance cutout paths leave those fields alone.
 import world_common;
 import math;
 import bindings;
@@ -22,7 +22,6 @@ static const float ALPHA_CUTOFF = 0.5;        // terrain (matches the cutout blo
 // perfect transmitter either). Additive with the color-derived extinction below, not a floor/clamp — a
 // tinted pane still absorbs its own color on top of this.
 static const float TRANSLUCENT_NEUTRAL_EXTINCTION = 0.15;
-static const float WATER_SHADOW_TINT = 0.5;
 
 // Progressive 8x8 blue-noise-style alpha threshold pattern, with a golden-ratio temporal rotation. This keeps
 // translucent entity hits stochastic, but trades per-pixel white noise for a stable spatial distribution
@@ -42,6 +41,14 @@ float alphaDitherThreshold(uint salt) {
     uint2 p = (DispatchRaysIndex().xy + uint2(salt * 3u, salt * 5u)) & uint2(7u, 7u);
     float base = ALPHA_DITHER_8X8[int(p.y * 8u + p.x)];
     return frac(base + float((pc.frameIndex + salt) & 255u) * 0.61803398875);
+}
+
+void recordShadowWaterCrossing(inout Payload payload, float3 outwardNormal) {
+    float distance = RayTCurrent();
+    if (payload.hitT < 0.0 || distance < payload.hitT) {
+        payload.hitT = distance;
+        payload.iorTransmission = dot(WorldRayDirection(), outwardNormal) > 0.0 ? 1u : 0u;
+    }
 }
 
 [shader("anyhit")]
@@ -116,9 +123,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
             float3 tint = bt709ToAcesCg(
                     srgbToLinear(texel.rgb) * srgbToLinear(epr.tint.rgb));
             packAlbedo(payload, unpackAlbedo(payload)
-                    * lerp(float3(1.0, 1.0, 1.0), tint, WATER_SHADOW_TINT)
+                    * waterShadowTransmittance(tint)
                     * clamp(materialHeader.params.w, 0.0, 1.0));
-            payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
+            recordShadowWaterCrossing(payload, mul((float3x3)ObjectToWorld3x4(), epr.normal.xyz));
             IgnoreHit();
         }
         return;
@@ -133,11 +140,9 @@ void main(inout Payload payload, in BuiltInTriangleIntersectionAttributes attr) 
     if (bucket == BUCKET_WATER) {
         TerrainPrim pr = ConstPtr<TerrainPrim>(sec.primAddr)[tri];
         float3 tint = bt709ToAcesCg(srgbToLinear(pr.tint.rgb));
-        packAlbedo(payload, unpackAlbedo(payload) * lerp(float3(1.0), tint, WATER_SHADOW_TINT));
-        // Record the NEAREST water crossing (any-hit order is arbitrary) in the shadow payload's hitT
-        // lane. For an underwater shading point this is the exit point of its sun shadow ray, where
-        // world.rgen evaluates the wave-refraction caustic. visibility() seeds the -1 sentinel.
-        payload.hitT = payload.hitT < 0.0 ? RayTCurrent() : min(payload.hitT, RayTCurrent());
+        packAlbedo(payload, unpackAlbedo(payload) * waterShadowTransmittance(tint));
+        // The nearest oriented crossing identifies an exit regardless of any-hit traversal order.
+        recordShadowWaterCrossing(payload, pr.normal.xyz);
         IgnoreHit();
     }
 

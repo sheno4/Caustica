@@ -153,6 +153,10 @@ public static const uint TERRAIN_PRIM_IN_LIGHT_BUFFER = 1u;
 // one place the whole path integral's absolute radiance meets a half.
 public static const float HALF_MAX = 65504.0;
 
+public float3 waterShadowTransmittance(float3 tint) {
+    return lerp(float3(1.0), tint, 0.5);
+}
+
 // Radiance-ray payload (location 0). Member order and types are a cross-stage ABI.
 //
 // Three-component quantities are packed into half pairs rather than declared as float3: they cost 6 bytes

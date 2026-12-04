@@ -15,7 +15,7 @@ public static Payload payload = {};
 
 public struct VisibilityResult {
     public float3 transmittance;
-    public float waterHitT;
+    public float waterExitT;
 };
 
 
